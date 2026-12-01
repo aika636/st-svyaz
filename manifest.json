@@ -1,0 +1,12 @@
+{
+    "display_name": "Связь",
+    "loading_order": 100,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "aika636",
+    "version": "0.1.0",
+    "homePage": "https://github.com/aika636/st-svyaz",
+    "auto_update": false
+}

@@ -1,0 +1,59 @@
+import { getCtx, getEventTypes, getSettings, log, warn, fail } from './st/ctx.js';
+import { openForCurrentCharacter } from './app.js';
+import { mountSettingsPanel } from './ui/settings-panel.js';
+
+const WAND_ID = 'svz_wand_item';
+let ready = false;
+
+function addWandItem() {
+    const menu = document.getElementById('extensionsMenu');
+    if (!menu || document.getElementById(WAND_ID)) return;
+    const item = document.createElement('div');
+    item.id = WAND_ID;
+    item.className = 'list-group-item flex-container flexGap5';
+    item.setAttribute('data-svz-own', '');
+    const icon = document.createElement('div');
+    icon.className = 'fa-solid fa-comments extensionsMenuExtensionButton';
+    const label = document.createElement('span');
+    label.textContent = 'Связь';
+    item.append(icon, label);
+    item.addEventListener('click', () => openForCurrentCharacter());
+    menu.append(item);
+}
+
+function addSlash() {
+    const ctx = getCtx();
+    try {
+        ctx.SlashCommandParser.addCommandObject(ctx.SlashCommand.fromProps({
+            name: 'svyaz',
+            callback: async () => { await openForCurrentCharacter(); return ''; },
+            helpString: 'Открыть переписку «Связь» с текущим персонажем.',
+        }));
+    } catch (e) {
+        warn('слэш-команда /svyaz не зарегистрирована', e);
+    }
+}
+
+function init() {
+    if (ready) return;
+    ready = true;
+    try {
+        getSettings();
+        addWandItem();
+        addSlash();
+        mountSettingsPanel(() => openForCurrentCharacter());
+        log('готово');
+    } catch (e) {
+        fail('ошибка инициализации', e);
+    }
+}
+
+try {
+    const ctx = getCtx();
+    const ev = getEventTypes(ctx).APP_READY;
+    if (ev && ctx.eventSource) ctx.eventSource.on(ev, init);
+    if (document.getElementById('extensionsMenu')) init();
+    else setTimeout(init, 3000);
+} catch (e) {
+    fail('не удалось запуститься', e);
+}

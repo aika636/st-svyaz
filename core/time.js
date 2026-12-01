@@ -1,0 +1,50 @@
+const LOCALE = 'ru-RU';
+
+// send_date в чатах ST: число, ISO-строка или «человеческая» строка. Нераспознанное -> null.
+export function parseSendDate(v) {
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+    if (typeof v === 'string' && v.trim()) {
+        const t = Date.parse(v);
+        if (Number.isFinite(t)) return t;
+    }
+    return null;
+}
+
+export function formatTime(ts) {
+    if (ts == null) return '';
+    return new Date(ts).toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' });
+}
+
+export function dayKey(ts) {
+    if (ts == null) return 'unknown';
+    const d = new Date(ts);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function dayLabel(ts, now = Date.now()) {
+    if (ts == null) return '';
+    const k = dayKey(ts);
+    if (k === dayKey(now)) return 'Сегодня';
+    const y = new Date(now);
+    y.setDate(y.getDate() - 1);
+    if (k === dayKey(y.getTime())) return 'Вчера';
+    const sameYear = new Date(ts).getFullYear() === new Date(now).getFullYear();
+    return new Date(ts).toLocaleDateString(LOCALE, sameYear
+        ? { day: 'numeric', month: 'long' }
+        : { day: 'numeric', month: 'long', year: 'numeric' });
+}
+
+// views: [{ts,...}] по порядку -> [{key,label,items}]
+export function groupByDays(views, now = Date.now()) {
+    const out = [];
+    for (const v of views) {
+        const key = dayKey(v.ts);
+        let g = out[out.length - 1];
+        if (!g || g.key !== key) {
+            g = { key, label: dayLabel(v.ts, now), items: [] };
+            out.push(g);
+        }
+        g.items.push(v);
+    }
+    return out;
+}

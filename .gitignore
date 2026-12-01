@@ -4,3 +4,7 @@ AGENTS.md
 .dev/
 
 node_modules/
+
+# Тесты и инструменты разработки
+test/
+package.json

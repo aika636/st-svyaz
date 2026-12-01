@@ -1,0 +1,139 @@
+/* Функциональная раскладка и слой переменных --svz-*. Оформление — отдельно (см. docs/ui.md). */
+
+.svz-screen {
+    /* слой переменных: значения берутся из темы ST, дизайнер переопределяет здесь */
+    --svz-bg: #1b1b1b;
+    --svz-bg: rgb(from var(--SmartThemeBlurTintColor, #1b1b1b) r g b / 1); /* цвет темы без прозрачности: РП-чат не просвечивает */
+    --svz-surface: var(--SmartThemeBlurTintColor, #222);
+    --svz-text: var(--SmartThemeBodyColor, #ddd);
+    --svz-text-dim: color-mix(in srgb, var(--svz-text) 60%, transparent);
+    --svz-bubble-in: var(--SmartThemeBotMesBlurTintColor, #333);
+    --svz-bubble-out: var(--SmartThemeUserMesBlurTintColor, #2a3b4d);
+    --svz-bubble-in-text: var(--svz-text);
+    --svz-bubble-out-text: var(--svz-text);
+    --svz-accent: var(--SmartThemeQuoteColor, #6aa9ff);
+    --svz-border: var(--SmartThemeBorderColor, #555);
+    --svz-input-bg: var(--SmartThemeBlurTintColor, #222);
+    --svz-vh: 100dvh;
+    --svz-vtop: 0px;
+    --svz-tap: 44px;
+
+    position: fixed;
+    left: 0; right: 0;
+    top: var(--svz-vtop);
+    height: var(--svz-vh);
+    z-index: 30000;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    background: var(--svz-bg);
+    color: var(--svz-text);
+    font-size: 16px;
+    overscroll-behavior: contain;
+}
+.svz-screen *, .svz-screen *::before, .svz-screen *::after { box-sizing: border-box; }
+.svz-screen [hidden] { display: none !important; }
+html.svz-lock, html.svz-lock body { overflow: hidden; }
+
+.svz-screen button {
+    min-width: var(--svz-tap);
+    min-height: var(--svz-tap);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+
+.svz-header {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 8px;
+    background: var(--svz-surface);
+    border-bottom: 1px solid var(--svz-border);
+}
+.svz-avatar { flex: 0 0 40px; width: 40px; height: 40px; object-fit: cover; border-radius: 50%; }
+.svz-title { flex: 1 1 auto; min-width: 0; }
+.svz-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.svz-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .8em; color: var(--svz-text-dim); }
+
+.svz-feed {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px;
+}
+.svz-empty { margin: auto; color: var(--svz-text-dim); }
+.svz-day { align-self: center; margin: 8px 0 4px; font-size: .8em; color: var(--svz-text-dim); }
+.svz-msg { display: flex; max-width: 100%; }
+.svz-msg--in { justify-content: flex-start; }
+.svz-msg--out { justify-content: flex-end; }
+.svz-bubble {
+    max-width: 85%;
+    padding: 6px 10px;
+    border-radius: 8px;
+    overflow-wrap: anywhere;
+}
+.svz-msg--in .svz-bubble { background: var(--svz-bubble-in); color: var(--svz-bubble-in-text); }
+.svz-msg--out .svz-bubble { background: var(--svz-bubble-out); color: var(--svz-bubble-out-text); }
+.svz-text { white-space: pre-wrap; }
+.svz-img { display: block; max-width: 100%; max-height: 50dvh; margin-bottom: 4px; }
+.svz-time { display: block; text-align: right; font-size: .7em; color: var(--svz-text-dim); }
+.svz-msg--pending .svz-bubble { opacity: .6; }
+.svz-msg--failed .svz-bubble { outline: 1px solid var(--svz-accent); }
+
+.svz-typing { flex: 0 0 auto; min-height: 1.4em; padding: 0 12px; font-size: .85em; color: var(--svz-text-dim); }
+.svz-body { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.svz-screen .svz-jump {
+    position: absolute;
+    right: 12px;
+    bottom: 8px;
+    background: var(--svz-surface);
+    border: 1px solid var(--svz-border);
+}
+
+.svz-composer {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    background: var(--svz-surface);
+    border-top: 1px solid var(--svz-border);
+}
+.svz-composer-row { display: flex; align-items: flex-end; gap: 4px; padding: 4px 8px; }
+.svz-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: var(--svz-tap);
+    max-height: 30dvh;
+    margin: 0;
+    padding: 10px 8px;
+    resize: none;
+    overflow-y: auto;
+    border: 1px solid var(--svz-border);
+    border-radius: 8px;
+    background: var(--svz-input-bg);
+    color: var(--svz-text);
+    font: inherit;
+    line-height: 1.3;
+}
+.svz-attach-preview { display: flex; align-items: center; gap: 8px; padding: 4px 8px; }
+.svz-attach-img { width: 56px; height: 56px; object-fit: cover; }
+.svz-emoji-panel {
+    display: flex;
+    flex-wrap: wrap;
+    max-height: 30dvh;
+    overflow-y: auto;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--svz-border);
+}
+.svz-emoji-panel .svz-emoji { font-size: 1.4em; }
+
+.svz-settings .menu_button { margin-top: 8px; }
