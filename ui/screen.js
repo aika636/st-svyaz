@@ -1,7 +1,10 @@
-import { groupByDays, formatTime, dayLabel, dayKey } from '../core/time.js';
+import { formatTime, dayLabel, dayKey } from '../core/time.js';
 import { EMOJI } from '../core/emoji.js';
+import { messageSeries } from '../core/series.js';
+import { colorScheme } from '../core/color.js';
 
 const OWN = 'data-svz-own';
+const FOLLOW_END_PX = 80;
 
 function el(tag, cls, attrs) {
     const n = document.createElement(tag);
@@ -10,9 +13,45 @@ function el(tag, cls, attrs) {
     if (attrs) for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
     return n;
 }
-const btn = (cls, label, text) => { const b = el('button', cls, { type: 'button', 'aria-label': label, title: label }); b.textContent = text; return b; };
+function button(cls, label, text) {
+    const control = el('button', cls, { type: 'button', 'aria-label': label, title: label });
+    if (text) control.textContent = text;
+    else control.append(el('span', 'svz-icon', { 'aria-hidden': 'true' }));
+    return control;
+}
+
+function screenScheme(root) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    const context = canvas.getContext('2d');
+    if (!context) return 'dark';
+    // Браузер приводит вычисленный CSS-цвет (включая color() и oklch()) к sRGB.
+    context.fillStyle = getComputedStyle(root).backgroundColor;
+    context.fillRect(0, 0, 1, 1);
+    context.fillStyle = getComputedStyle(root, '::before').backgroundColor;
+    context.fillRect(0, 0, 1, 1);
+    try {
+        return colorScheme(context.getImageData(0, 0, 1, 1).data);
+    } catch {
+        return 'dark';
+    }
+}
 
 let current = null;
+let pendingHistoryBack = null;
+
+function goBack() {
+    let finish;
+    pendingHistoryBack = new Promise(resolve => { finish = resolve; });
+    function onBack() {
+        window.removeEventListener('popstate', onBack);
+        pendingHistoryBack = null;
+        finish();
+    }
+    window.addEventListener('popstate', onBack);
+    try { history.back(); } catch { onBack(); }
+}
 
 // opts: { name, avatarUrl, views, enterSends, status, onSend(draft, api), onClose() }
 // draft: { text, file }. Возвращает api экрана; повторный вызов закрывает предыдущий экран.
@@ -21,7 +60,7 @@ export function openScreen(opts) {
 
     const root = el('div', 'svz-screen', { role: 'dialog', 'aria-modal': 'true', 'aria-label': opts.name });
     const header = el('header', 'svz-header');
-    const back = btn('svz-back', 'Назад', '‹');
+    const back = button('svz-back', 'Назад');
     const avatar = el('img', 'svz-avatar', { alt: '' });
     if (opts.avatarUrl) avatar.src = opts.avatarUrl;
     const title = el('div', 'svz-title');
@@ -33,23 +72,26 @@ export function openScreen(opts) {
     const feed = el('main', 'svz-feed');
     const empty = el('div', 'svz-empty'); empty.textContent = 'Сообщений пока нет';
     const typing = el('div', 'svz-typing'); typing.hidden = true;
-    const typingText = el('span', 'svz-typing-text'); typing.append(typingText);
-    const jump = btn('svz-jump', 'Вниз', '↓'); jump.hidden = true;
+    const typingDots = el('span', 'svz-typing-dots', { 'aria-hidden': 'true' });
+    typingDots.append(el('i'), el('i'), el('i'));
+    const typingText = el('span', 'svz-typing-text');
+    typing.append(typingDots, typingText);
+    const jump = button('svz-jump', 'Вниз'); jump.hidden = true;
 
     const emojiPanel = el('div', 'svz-emoji-panel'); emojiPanel.hidden = true;
-    for (const e of EMOJI) { const b = btn('svz-emoji', e, e); emojiPanel.append(b); }
+    for (const emoji of EMOJI) emojiPanel.append(button('svz-emoji', emoji, emoji));
 
     const composer = el('footer', 'svz-composer');
     const preview = el('div', 'svz-attach-preview'); preview.hidden = true;
     const previewImg = el('img', 'svz-attach-img', { alt: '' });
-    const previewClear = btn('svz-attach-clear', 'Убрать фото', '×');
+    const previewClear = button('svz-attach-clear', 'Убрать фото');
     preview.append(previewImg, previewClear);
     const row = el('div', 'svz-composer-row');
-    const attachBtn = btn('svz-attach', 'Прикрепить фото', '📎');
+    const attachBtn = button('svz-attach', 'Прикрепить фото');
     const file = el('input', 'svz-file', { type: 'file', accept: 'image/png,image/jpeg,image/gif,image/webp' }); file.hidden = true;
     const input = el('textarea', 'svz-input', { rows: '1', placeholder: 'Сообщение', enterkeyhint: 'enter', 'aria-label': 'Сообщение' });
-    const emojiBtn = btn('svz-emoji-btn', 'Эмодзи', '☺');
-    const sendBtn = btn('svz-send', 'Отправить', '➤');
+    const emojiBtn = button('svz-emoji-btn', 'Эмодзи');
+    const sendBtn = button('svz-send', 'Отправить');
     row.append(attachBtn, input, emojiBtn, sendBtn);
     composer.append(preview, emojiPanel, row, file);
 
@@ -60,59 +102,112 @@ export function openScreen(opts) {
 
     const byId = new Map();
     let lastKey = null;
+    let lastMessage = null;
     let attached = null;
     let attachedUrl = null;
     const blobUrls = [];
     let closed = false;
+    let followsEnd = true;
+    let previousScroll;
 
-    const distance = () => feed.scrollHeight - feed.scrollTop - feed.clientHeight;
-    const scrollToEnd = () => { feed.scrollTop = feed.scrollHeight; };
+    function measureScroll() {
+        return { top: feed.scrollTop, contentHeight: feed.scrollHeight, height: feed.clientHeight };
+    }
+
+    function rememberScroll(scroll) {
+        previousScroll = scroll;
+        jump.hidden = followsEnd;
+    }
+
+    function keepFeedPosition() {
+        if (followsEnd) feed.scrollTop = feed.scrollHeight;
+        rememberScroll(measureScroll());
+    }
+
+    function scrollToEnd() {
+        followsEnd = true;
+        keepFeedPosition();
+    }
+
+    function onScroll() {
+        const scroll = measureScroll();
+        // При изменении размера браузер сам может сдвинуть scrollTop.
+        if (!previousScroll || scroll.height !== previousScroll.height
+            || scroll.contentHeight !== previousScroll.contentHeight) {
+            keepFeedPosition();
+            return;
+        }
+        if (scroll.top !== previousScroll.top) {
+            const nearEnd = scroll.contentHeight - scroll.top - scroll.height < FOLLOW_END_PX;
+            followsEnd = nearEnd && (followsEnd || scroll.top > previousScroll.top);
+        }
+        rememberScroll(scroll);
+    }
 
     function addMessage(v, state) {
+        if (root.isConnected) onScroll();
         empty.hidden = true;
-        const stick = v.isUser || distance() < 80;
         const key = dayKey(v.ts);
         if (key !== lastKey) {
-            const d = el('div', 'svz-day'); d.textContent = dayLabel(v.ts);
-            if (v.ts != null) feed.append(d);
+            if (v.ts != null) {
+                const day = el('div', 'svz-day');
+                day.textContent = dayLabel(v.ts);
+                feed.append(day);
+            }
             lastKey = key;
         }
         const m = el('div', `svz-msg ${v.isUser ? 'svz-msg--out' : 'svz-msg--in'}`);
-        m.dataset.svzId = String(v.id);
+        const id = String(v.id);
+        m.dataset.svzId = id;
+        const series = messageSeries(lastMessage?.view, v);
+        m.classList.toggle('svz-msg--first', series.first);
+        m.classList.toggle('svz-msg--last', series.last);
+        if (!series.first) lastMessage.element.classList.remove('svz-msg--last');
+        lastMessage = { view: v, element: m };
+
         const bubble = el('div', 'svz-bubble');
-        for (const u of v.images ?? []) {
-            const img = el('img', 'svz-img', { src: u, alt: '', loading: 'lazy' });
-            img.addEventListener('load', () => { if (stick) scrollToEnd(); });
+        const images = v.images ?? [];
+        m.classList.toggle('svz-msg--has-image', images.length > 0);
+        m.classList.toggle('svz-msg--only-image', images.length > 0 && !v.text?.trim());
+        for (const url of images) {
+            const img = el('img', 'svz-img', { src: url, alt: '', loading: 'lazy' });
+            img.addEventListener('load', keepFeedPosition);
             bubble.append(img);
         }
         if (v.text) { const t = el('div', 'svz-text'); t.textContent = v.text; bubble.append(t); }
         const time = el('span', 'svz-time'); time.textContent = formatTime(v.ts);
+        if (v.isUser) {
+            const read = el('span', 'svz-read', { role: 'img', 'aria-label': 'Прочитано', title: 'Прочитано' });
+            read.textContent = '✓✓';
+            read.hidden = true;
+            time.append(read);
+        }
         bubble.append(time);
         m.append(bubble);
         feed.append(m);
-        byId.set(v.id, m);
-        setState(v.id, state);
-        if (stick) scrollToEnd();
+        byId.set(id, m);
+        setState(id, state);
+        if (root.isConnected) keepFeedPosition();
         return m;
     }
 
     function setState(id, state) {
-        const m = byId.get(id);
+        const m = byId.get(String(id));
         if (!m) return;
         m.classList.toggle('svz-msg--pending', state === 'pending');
         m.classList.toggle('svz-msg--failed', state === 'failed');
     }
 
-    function renderAll(views) {
-        for (const g of groupByDays(views)) for (const v of g.items) addMessage(v);
-        scrollToEnd();
+    function setRead(id, on) {
+        const read = byId.get(String(id))?.querySelector('.svz-read');
+        if (read) read.hidden = !on;
     }
 
     const setStatus = t => { statusEl.textContent = t; };
     const setTyping = (on, label = 'печатает…') => {
         typingText.textContent = label;
         typing.hidden = !on;
-        if (on && distance() < 120) scrollToEnd();
+        keepFeedPosition();
     };
 
     function fit() {
@@ -154,21 +249,23 @@ export function openScreen(opts) {
         previewImg.src = attachedUrl; preview.hidden = false;
     });
     previewClear.addEventListener('click', clearAttach);
-    feed.addEventListener('scroll', () => { jump.hidden = distance() < 200; }, { passive: true });
-    jump.addEventListener('click', () => { scrollToEnd(); jump.hidden = true; });
+    feed.addEventListener('scroll', onScroll, { passive: true });
+    jump.addEventListener('click', scrollToEnd);
     back.addEventListener('click', () => close());
 
     // Клавиатура на телефоне: подгоняем высоту под видимую область.
     const vv = window.visualViewport;
     const onVv = () => {
         if (!vv) return;
+        // scrollTop мог измениться раньше, чем браузер доставил событие scroll.
+        onScroll();
         root.style.setProperty('--svz-vh', `${vv.height}px`);
         root.style.setProperty('--svz-vtop', `${vv.offsetTop}px`);
-        if (distance() < 120) scrollToEnd();
+        keepFeedPosition();
     };
     vv?.addEventListener('resize', onVv);
     vv?.addEventListener('scroll', onVv);
-    onVv();
+    const feedResize = new ResizeObserver(keepFeedPosition);
 
     const onKey = e => {
         if (e.key !== 'Escape') return;
@@ -179,14 +276,20 @@ export function openScreen(opts) {
 
     // Системная «назад» на Android: свой шаг в истории, снимаем его по popstate.
     let pushed = false;
-    try { history.pushState({ svz: 1 }, ''); pushed = true; } catch { /* без истории — закрытие только кнопкой */ }
-    const onPop = () => { pushed = false; destroy(); };
-    window.addEventListener('popstate', onPop);
+    function attachHistory() {
+        if (closed) return;
+        if (!history.state?.svz) {
+            try { history.pushState({ svz: 1 }, ''); } catch { /* без истории — закрытие кнопкой */ }
+        }
+        pushed = Boolean(history.state?.svz);
+        window.addEventListener('popstate', destroy);
+    }
 
     function destroy() {
         if (closed) return;
         closed = true;
-        window.removeEventListener('popstate', onPop);
+        feedResize.disconnect();
+        window.removeEventListener('popstate', destroy);
         document.removeEventListener('keydown', onKey, true);
         vv?.removeEventListener('resize', onVv);
         vv?.removeEventListener('scroll', onVv);
@@ -199,17 +302,21 @@ export function openScreen(opts) {
 
     function close(silent) {
         if (closed) return;
-        if (pushed && !silent && history.state?.svz) {
-            history.back();
-            setTimeout(destroy, 400); // если popstate не пришёл
-        } else destroy();
+        if (pushed && !silent && history.state?.svz) goBack();
+        destroy();
     }
 
-    const api = { el: root, addMessage, setState, setStatus, setTyping, scrollToEnd, close, isOpen: () => !closed };
+    const api = { el: root, addMessage, setState, setRead, setStatus, setTyping, scrollToEnd, close, isOpen: () => !closed };
     current = api;
+    for (const view of opts.views ?? []) addMessage(view, view.state);
     document.body.append(root);
+    root.dataset.svzScheme = screenScheme(root);
     document.documentElement.classList.add('svz-lock');
-    renderAll(opts.views ?? []);
+    onVv();
+    scrollToEnd();
+    feedResize.observe(feed);
+    if (pendingHistoryBack) pendingHistoryBack.then(attachHistory);
+    else attachHistory();
     if (!coarse()) input.focus({ preventScroll: true });
     return api;
 }

@@ -1,13 +1,12 @@
 import { createMessage } from './core/message.js';
-import { openConversation, uploadImage } from './st/chatstore.js';
-import { getCtx, getSettings, toast, fail } from './st/ctx.js';
+import { newMessageId, openConversation, uploadImage } from './st/chatstore.js';
+import { SVYAZ_CHAT_WARNING } from './st/chat-guard.js';
+import { activeSvyazChat, getCtx, getSettings, toast, fail } from './st/ctx.js';
 import { openScreen, getOpenScreen } from './ui/screen.js';
 
 let opening = false;
-let seq = 0;
 
-// Точка входа этапа 2: сообщение пользователя уже сохранено и показано.
-// Здесь запускается ответ персонажа (typing -> генерация -> запись).
+// Запускает ответ персонажа после того, как сообщение пользователя показано и сохранено.
 export function onUserMessage(msg, ctrl) { /* ответ персонажа — пока не реализован */ }
 
 export async function openForCurrentCharacter() {
@@ -15,9 +14,12 @@ export async function openForCurrentCharacter() {
     const ctx = getCtx();
     if (!getSettings().enabled) return toast('info', 'Связь выключена в настройках расширения.');
     if (ctx.groupId) return toast('info', 'Групповые чаты пока не поддерживаются.');
-    const ch = ctx.characterId == null ? null : ctx.characters?.[ctx.characterId];
+    if (activeSvyazChat(ctx)) return toast('warning', SVYAZ_CHAT_WARNING);
+    const characterId = ctx.characterId;
+    const ch = characterId == null ? null : ctx.characters?.[characterId];
     if (!ch) return toast('warning', 'Выберите персонажа, чтобы открыть переписку.');
     if (getOpenScreen()?.isOpen()) return;
+    const avatar = ch.avatar;
 
     opening = true;
     let conv;
@@ -30,35 +32,52 @@ export async function openForCurrentCharacter() {
         opening = false;
     }
 
-    let chain = Promise.resolve();
-    const send = (draft, screen) => {
-        const id = `n${++seq}`;
+    async function send(draft, screen) {
+        const id = newMessageId();
         const now = Date.now();
-        const name = getCtx().name1;
-        screen.addMessage({
-            id, isUser: true, name, text: draft.text, ts: now,
-            images: draft.previewUrl ? [draft.previewUrl] : [],
-        }, 'pending');
-        chain = chain.then(async () => {
-            try {
+        let saved;
+        try {
+            const name = getCtx().name1;
+            screen.addMessage({
+                id, isUser: true, name, text: draft.text, ts: now,
+                images: draft.previewUrl ? [draft.previewUrl] : [],
+            }, 'pending');
+            saved = await conv.append(async () => {
                 const url = draft.file ? await uploadImage(draft.file, ch.name) : null;
-                const msg = createMessage({ isUser: true, name, text: draft.text, images: url ? [url] : [], now });
-                await conv.append(msg);
-                screen.setState(id, 'ok');
-                onUserMessage(msg, screen);
-            } catch (e) {
-                fail('отправка не удалась', e);
-                screen.setState(id, 'failed');
-                toast('error', 'Не удалось сохранить сообщение.');
-            }
-        });
-    };
+                return createMessage({ id, isUser: true, name, text: draft.text, images: url ? [url] : [], now });
+            });
+        } catch (e) {
+            fail('отправка не удалась', e);
+            screen.setState(id, 'failed');
+            toast('error', 'Не удалось сохранить сообщение.');
+            return;
+        }
+        for (const confirmedId of saved.confirmedIds) screen.setState(confirmedId, 'ok');
+        onUserMessage(saved.message, screen);
+    }
 
-    openScreen({
-        name: ch.name,
-        avatarUrl: ch.avatar ? `/thumbnail?type=avatar&file=${encodeURIComponent(ch.avatar)}` : '',
-        views: conv.views(),
-        enterSends: () => getSettings().enterSends,
-        onSend: send,
-    });
+    try {
+        const current = getCtx();
+        const currentCharacter = current.characters?.[current.characterId];
+        if (current.groupId || current.characterId !== characterId || !currentCharacter || currentCharacter.avatar !== avatar) {
+            conv.release();
+            return;
+        }
+        if (activeSvyazChat(current)) {
+            conv.release();
+            return toast('warning', SVYAZ_CHAT_WARNING);
+        }
+        openScreen({
+            name: ch.name,
+            avatarUrl: avatar ? `/thumbnail?type=avatar&file=${encodeURIComponent(avatar)}` : '',
+            views: conv.views(),
+            enterSends: () => getSettings().enterSends,
+            onSend: send,
+            onClose: conv.release,
+        });
+    } catch (e) {
+        conv.release();
+        fail('не удалось открыть экран', e);
+        toast('error', 'Не удалось открыть переписку, подробности в консоли.');
+    }
 }

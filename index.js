@@ -1,6 +1,7 @@
 import { getCtx, getEventTypes, getSettings, log, warn, fail } from './st/ctx.js';
 import { openForCurrentCharacter } from './app.js';
 import { mountSettingsPanel } from './ui/settings-panel.js';
+import { protectActiveChat } from './st/chat-guard.js';
 
 const WAND_ID = 'svz_wand_item';
 let ready = false;
@@ -38,6 +39,10 @@ function init() {
     if (ready) return;
     ready = true;
     try {
+        const ctx = getCtx();
+        const chatChanged = getEventTypes(ctx).CHAT_CHANGED;
+        if (chatChanged) ctx.eventSource?.on(chatChanged, protectActiveChat);
+        protectActiveChat();
         getSettings();
         addWandItem();
         addSlash();

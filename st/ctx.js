@@ -1,8 +1,15 @@
 import { mergeSettings } from '../core/settings.js';
+import { isSvyazFileName } from '../core/chatfile.js';
 
 export const MODULE = 'Svyaz';
 export const getCtx = () => SillyTavern.getContext();
 export const getEventTypes = ctx => ctx?.event_types ?? ctx?.eventTypes ?? {};
+
+export function activeSvyazChat(ctx) {
+    if (ctx.groupId) return null;
+    const file = ctx.getCurrentChatId?.();
+    return isSvyazFileName(file) ? file : null;
+}
 
 export const log = (...a) => console.log('[Svyaz]', ...a);
 export const warn = (...a) => console.warn('[Svyaz]', ...a);

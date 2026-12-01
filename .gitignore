@@ -8,3 +8,4 @@ node_modules/
 # Тесты и инструменты разработки
 test/
 package.json
+.playwright-mcp/

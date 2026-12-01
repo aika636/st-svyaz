@@ -1,0 +1,156 @@
+import { openScreen } from '../ui/screen.js';
+
+const THEMES = {
+    dark: {
+        BlurTintColor: 'rgba(27, 30, 34, .86)',
+        BodyColor: '#e5e9ef',
+        BotMesBlurTintColor: '#30353c',
+        UserMesBlurTintColor: '#2a3d50',
+        QuoteColor: '#8bbdfb',
+        BorderColor: '#4b535e',
+    },
+    light: {
+        BlurTintColor: 'rgba(247, 248, 250, .85)',
+        BodyColor: '#252d37',
+        BotMesBlurTintColor: '#e7eaee',
+        UserMesBlurTintColor: '#dce9f7',
+        QuoteColor: '#275c90',
+        BorderColor: '#b8c2ce',
+    },
+};
+
+function svgUrl(width, height, viewBox, shapes) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${viewBox}">${shapes}</svg>`;
+    return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+const AVATAR = svgUrl(64, 64, '0 0 64 64', `
+    <rect width="64" height="64" fill="#758f9e"/>
+    <circle cx="32" cy="25" r="13" fill="#ecddd2"/>
+    <ellipse cx="32" cy="59" rx="23" ry="17" fill="#ecddd2"/>
+`);
+
+const LANDSCAPE = svgUrl(160, 72, '0 0 320 144', `
+    <rect width="320" height="144" fill="#c6d9db"/>
+    <circle cx="236" cy="43" r="20" fill="#fff1cd"/>
+    <path d="M0 113 65 54 115 108 176 69 238 124 290 90 320 109V144H0Z" fill="#769697"/>
+    <path d="M0 125Q55 99 118 126T251 130Q286 119 320 120V144H0Z" fill="#4a7177"/>
+`);
+
+function dateAt(daysAgo, hour, minute) {
+    const date = new Date();
+    date.setDate(date.getDate() - daysAgo);
+    date.setHours(hour, minute, 0, 0);
+    return date.getTime();
+}
+
+function sampleMessages() {
+    return [
+        { id: 'walk', ts: dateAt(2, 16, 20), text: 'Привет! Ты уже гуляла по новой набережной? Я прошла её от моста до старой пристани. У воды тихо, а рядом с библиотекой сделали широкие ступени. Там можно сесть с термосом и смотреть, как плывут утки. Если будет солнечно, давай встретимся там в субботу.' },
+        { id: 'address', ts: dateAt(2, 16, 21), text: 'Маршрут\nhttps://example.test/park/verhnayanaberezhnaya-bez-probelov-i-s-neskolkimi-orientirami-po-puti' },
+        { id: 'photo-caption', ts: dateAt(1, 12, 8), text: 'Вид с моста', images: [LANDSCAPE] },
+        { id: 'photo', ts: dateAt(1, 12, 10), images: [LANDSCAPE] },
+        { id: 'emoji', ts: dateAt(1, 12, 11), isUser: true, text: '🌿☀️' },
+        { id: 'weather', ts: dateAt(0, 9, 41), text: 'Утром обещали солнце.' },
+        { id: 'meeting', ts: dateAt(0, 9, 42), text: 'Встретимся у моста?' },
+        { id: 'time', ts: dateAt(0, 9, 43), text: 'Мне удобно после трёх.' },
+        { id: 'agree', ts: dateAt(0, 9, 45), isUser: true, text: 'Да, давай! Возьму чай.' },
+        { id: 'where', ts: dateAt(0, 9, 46), isUser: true, text: 'Подожду у ступеней.' },
+        { id: 'pending', ts: dateAt(0, 9, 47), isUser: true, text: 'И захвачу плед.' },
+        { id: 'failed', ts: dateAt(0, 9, 48), isUser: true, text: 'Если что, напиши.' },
+        { id: 'reply', ts: dateAt(0, 9, 49), text: 'Договорились ☀️' },
+    ];
+}
+
+const theme = document.getElementById('svz-preview-theme');
+const empty = document.getElementById('svz-preview-empty');
+const typing = document.getElementById('svz-preview-typing');
+const reopenButton = document.getElementById('svz-preview-reopen');
+let screen;
+let reopening = false;
+let nextId = 0;
+let attachment;
+
+function showTyping() {
+    screen?.setTyping(typing.checked, 'Аня печатает…');
+}
+
+function openChat() {
+    for (const [name, value] of Object.entries(THEMES[theme.value])) {
+        document.documentElement.style.setProperty(`--SmartTheme${name}`, value);
+    }
+    const views = empty.checked ? [] : sampleMessages();
+    screen = openScreen({
+        name: 'Аня',
+        avatarUrl: AVATAR,
+        views,
+        enterSends: () => true,
+        onSend(draft, chat) {
+            const id = `out-${++nextId}`;
+            const images = draft.previewUrl ? [draft.previewUrl] : [];
+            chat.addMessage({ id, isUser: true, text: draft.text, images, ts: Date.now() });
+            setTimeout(() => chat.setRead(id, true), 1000);
+        },
+        onClose() {
+            screen = undefined;
+            reopenButton.hidden = false;
+            if (reopening) {
+                reopening = false;
+                openChat();
+            }
+        },
+    });
+    screen.setState('pending', 'pending');
+    screen.setState('failed', 'failed');
+    screen.setRead('emoji', true);
+    screen.setRead('agree', true);
+    reopenButton.hidden = true;
+    showTyping();
+}
+
+function resetChat() {
+    if (!screen) {
+        openChat();
+        return;
+    }
+    reopening = true;
+    screen.close();
+}
+
+async function landscapeFile() {
+    const image = new Image();
+    image.src = LANDSCAPE;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 144;
+    canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    return new File([blob], 'набережная.png', { type: 'image/png' });
+}
+
+async function showAttachment() {
+    if (!screen) return;
+    const chat = screen;
+    attachment ??= await landscapeFile();
+    if (!chat.isOpen()) return;
+    const file = chat.el.querySelector('.svz-file');
+    const transfer = new DataTransfer();
+    transfer.items.add(attachment);
+    file.files = transfer.files;
+    file.dispatchEvent(new Event('change'));
+}
+
+theme.addEventListener('change', resetChat);
+empty.addEventListener('change', resetChat);
+typing.addEventListener('change', showTyping);
+reopenButton.addEventListener('click', openChat);
+document.getElementById('svz-preview-emoji').addEventListener('click', () => {
+    screen?.el.querySelector('.svz-emoji-btn').click();
+});
+document.getElementById('svz-preview-attach').addEventListener('click', showAttachment);
+document.getElementById('svz-preview-incoming').addEventListener('click', () => {
+    screen?.addMessage({ id: `in-${++nextId}`, text: 'Тогда до встречи!', ts: Date.now() });
+});
+
+openChat();
