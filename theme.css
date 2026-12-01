@@ -114,6 +114,17 @@
 .svz-msg--failed .svz-bubble { outline: 1px solid var(--svz-accent); }
 .svz-time { text-align: right; }
 .svz-read { color: var(--svz-accent); margin-inline-start: .45em; }
+.svz-retry {
+    margin-block: var(--svz-message-gap);
+    color: var(--svz-text-dim);
+    font-size: var(--svz-font-size-small);
+}
+.svz-screen :is(.svz-retry-button, .svz-retry-send) {
+    padding-inline: 8px;
+    color: var(--svz-accent);
+    font-size: var(--svz-font-size-small);
+    font-weight: 600;
+}
 
 .svz-typing { padding: 2px 12px; }
 .svz-typing-dots { display: inline-flex; gap: 3px; margin-inline-end: 6px; vertical-align: middle; }

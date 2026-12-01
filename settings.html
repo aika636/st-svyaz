@@ -17,6 +17,19 @@
             <select class="text_pole" id="svz_profile_id"></select>
             <label for="svz_history_length">Сообщений из истории</label>
             <input class="text_pole" type="number" id="svz_history_length" inputmode="numeric">
+            <label class="checkbox_label">
+                <input type="checkbox" id="svz_memory_enabled">
+                <span>Память старой переписки</span>
+            </label>
+            <label for="svz_summary_every">Новых сообщений вне окна для обновления памяти</label>
+            <input class="text_pole" type="number" id="svz_summary_every" inputmode="numeric">
+            <button type="button" class="menu_button svz-reset-memory" id="svz_reset_memory">Сбросить память</button>
+            <label for="svz_image_mode">Фото пользователя для модели</label>
+            <select class="text_pole" id="svz_image_mode">
+                <option value="inline">Фото, если поддерживается</option>
+                <option value="caption">Только подписи Captioning</option>
+                <option value="off">Только отметка [фото]</option>
+            </select>
             <label for="svz_max_tokens">Максимум токенов ответа</label>
             <input class="text_pole" type="number" id="svz_max_tokens" inputmode="numeric">
             <label for="svz_reply_wait">Ожидание после сообщения (мс)</label>

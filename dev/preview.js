@@ -94,10 +94,18 @@ function openChat() {
         enterSends: () => true,
         onSend(draft, chat) {
             finishReply(chat);
+            chat.setRetry();
             const id = `out-${++nextId}`;
             const images = draft.previewUrl ? [draft.previewUrl] : [];
             chat.addMessage({ id, isUser: true, text: draft.text, images, ts: Date.now() });
             unreadIds.add(id);
+        },
+        onRetry(id, chat) {
+            chat.setRetry();
+            void showReply();
+        },
+        onRetryOutgoing(id, chat) {
+            chat.setState(id);
         },
         onClose() {
             screen = undefined;
@@ -176,6 +184,15 @@ empty.addEventListener('change', resetChat);
 typing.addEventListener('change', showTyping);
 reopenButton.addEventListener('click', openChat);
 replyButton.addEventListener('click', showReply);
+document.getElementById('svz-preview-retry').addEventListener('click', () => {
+    if (!screen) return;
+    const id = `out-${++nextId}`;
+    screen.addMessage({ id, isUser: true, text: 'Уже выхожу!', ts: Date.now() });
+    unreadIds.add(id);
+    screen.setRetry(id);
+    typing.checked = false;
+    showTyping();
+});
 document.getElementById('svz-preview-emoji').addEventListener('click', () => {
     screen?.el.querySelector('.svz-emoji-btn').click();
 });

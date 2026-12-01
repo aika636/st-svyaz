@@ -1,11 +1,13 @@
-import { createMessage, messageId } from './core/message.js';
-import { buildPrompt } from './core/prompt.js';
-import { readUpTo } from './core/read.js';
+import { createMessage, messageId, sameMessageView } from './core/message.js';
+import { buildPrompt, recentHistory } from './core/prompt.js';
+import { lastUnreadOutgoing, readUpTo } from './core/read.js';
 import { parseReply, replySchedule } from './core/reply.js';
 import { newMessageId, openConversation, uploadImage } from './st/chatstore.js';
 import { SVYAZ_CHAT_WARNING } from './st/chat-guard.js';
 import { activeSvyazChat, isOpenInTavern, getCtx, getSettings, toast, fail, log } from './st/ctx.js';
 import { generateReply, ReplyError } from './st/generate.js';
+import { scheduleMemory } from './st/memory.js';
+import { preparePhotos } from './st/photos.js';
 import { finishReply, playReply } from './ui/reply-playback.js';
 import { openScreen, getOpenScreen } from './ui/screen.js';
 
@@ -46,28 +48,50 @@ function showSaved(screen, { views }, hiddenIds) {
     return readIds;
 }
 
-async function saveReply(conv, messages, replyTo) {
+async function saveReply(conv, messages, { replyTo, positionalTarget }) {
     try {
-        return await conv.append(messages, { retryOnFailure: false, replyTo });
+        return await conv.append(messages, { retryOnFailure: false, replyTo, positionalTarget });
     } catch {
         if (isOpenInTavern(conv)) throw new ReplyError('файл открыт в обычном чате SillyTavern');
+        // Потерянное подтверждение POST могло оставить весь ответ в файле.
+        if (await conv.refresh().catch(() => false)) {
+            const views = conv.views();
+            const ids = new Set(views.map(view => view.id));
+            if (messages.every(message => ids.has(messageId(message)))) return { views };
+        }
         throw new ReplyError('не удалось сохранить ответ');
     }
 }
 
-async function replyOnce(job, history, replyTo, snapshot) {
+async function replyOnce(job, history, target) {
     const { conv, character } = job;
-    const settings = getSettings();
+    const { replyTo, snapshot } = target;
+    const settings = { ...getSettings() };
     const { card, userName, persona } = replyIdentity(getCtx(), character, snapshot);
-    const prompt = buildPrompt({ card, userName, persona, history,
-        extra: settings.extraPrompt, historyLimit: settings.historyLength });
     const names = { userName, charName: card.name };
     job.request = new AbortController();
+    const { signal } = job.request;
+    let historyWindow = recentHistory(history, settings.historyLength, replyTo);
+    const { inlineImages, allowsImages, captions } = await preparePhotos(historyWindow, settings, signal, replyTo);
+    if (signal.aborted) return;
+    if (captions?.size) {
+        void conv.saveCaptions(captions).catch(() => log('не удалось сохранить подписи фото'));
+        historyWindow = historyWindow.map(view => captions.has(view.id) ? { ...view, caption: captions.get(view.id).caption } : view);
+    }
+    const { summary } = conv.memory();
+    const promptOptions = { card, userName, persona, historyWindow, imageMode: settings.imageMode,
+        summary: settings.memoryEnabled && history.some(view => view.id === summary?.upToId) ? summary : undefined,
+        extra: settings.extraPrompt };
+    const prompt = buildPrompt(promptOptions);
+    const photoPrompt = inlineImages?.size ? {
+        messages: buildPrompt({ ...promptOptions, inlineImages }),
+        allowsImages: (...args) => !signal.aborted && allowsImages(...args),
+    } : undefined;
     const text = await generateReply(prompt, {
         ...names, profileId: settings.profileId, maxTokens: settings.maxTokens, conversation: conv,
-        signal: job.request.signal,
+        signal, photoPrompt,
     });
-    if (text == null) return;
+    if (text == null || signal.aborted) return;
     const bubbles = parseReply(text, names);
     if (!bubbles.length) throw new ReplyError('пустой ответ');
     const { typingAt, sendDates } = replySchedule(bubbles);
@@ -75,13 +99,16 @@ async function replyOnce(job, history, replyTo, snapshot) {
         id: newMessageId(), isUser: false, name: card.name, text, now: sendDates[index], replyTo,
     }));
     const outgoingBeforeSave = visibleConversation?.lastOutgoing;
-    const saved = await saveReply(conv, messages, replyTo);
+    const saved = await saveReply(conv, messages, target);
+    const screen = screenFor(conv);
     if (!saved) {
-        log('ответ пропущен: исходящее отсутствует в файле');
+        log('ответ пропущен: исходящее удалено или уже получило ответ');
+        if (screen) showSaved(screen, { views: conv.views() });
         return;
     }
-    const screen = screenFor(conv);
+    void scheduleMemory(conv, names);
     if (!screen) return;
+    screen.setRetry();
     if (visibleConversation.lastOutgoing !== outgoingBeforeSave) {
         showSaved(screen, saved);
         return;
@@ -112,9 +139,16 @@ function replyTarget(history, outgoing) {
     const unread = history.filter(view => view.isUser && !readIds.has(view.id));
     const latestLocal = unread.findLast(view => outgoing.has(view.id));
     if (!latestLocal) return null;
-    const lastId = unread.at(-1).id;
-    const replyTo = typeof lastId === 'string' ? lastId : latestLocal.id;
-    return { replyTo, snapshot: outgoing.get(latestLocal.id) };
+    const last = unread.at(-1);
+    return {
+        replyTo: last.id, positionalTarget: typeof last.id === 'number' ? last : undefined,
+        snapshot: outgoing.get(latestLocal.id),
+    };
+}
+
+function personaSnapshot(view) {
+    const ctx = getCtx();
+    return { userName: view?.name || ctx.name1, persona: ctx.powerUserSettings?.persona_description };
 }
 
 export function cancelPendingReplies() {
@@ -132,6 +166,7 @@ async function runReply(job) {
     job.running = true;
     let checkingOutgoing;
     let outgoingCount;
+    let target;
     try {
         let writing;
         do {
@@ -145,22 +180,37 @@ async function runReply(job) {
         }
         checkingOutgoing = job.outgoing;
         outgoingCount = checkingOutgoing.size;
-        const target = replyTarget(confirmedHistory(conv), checkingOutgoing);
+        target = replyTarget(confirmedHistory(conv), checkingOutgoing);
+        if (!target) {
+            job.dueAt = null;
+            return;
+        }
         const fresh = await conv.refresh();
         if (job.dueAt == null || job.outgoing.size !== outgoingCount || Date.now() < job.dueAt) return;
         job.dueAt = null;
         job.outgoing = new Map();
-        if (!fresh || !target || !getSettings().enabled || isOpenInTavern(conv)) return;
+        if (!fresh) throw new ReplyError('не удалось перечитать переписку');
+        if (!getSettings().enabled || isOpenInTavern(conv)) return;
         const history = confirmedHistory(conv);
-        if (!history.some(view => view.isUser && view.id === target.replyTo)) return;
-        if (readUpTo(history).has(target.replyTo)) return;
-        await replyOnce(job, history, target.replyTo, target.snapshot);
+        const addressed = history.find(view => view.isUser && view.id === target.replyTo);
+        const shifted = target.positionalTarget && !sameMessageView(target.positionalTarget, addressed);
+        if (!addressed || shifted || readUpTo(history).has(target.replyTo)) {
+            const screen = screenFor(conv);
+            if (screen) showSaved(screen, { views: conv.views() });
+            return;
+        }
+        await replyOnce(job, history, target);
     } catch (error) {
         if (job.outgoing === checkingOutgoing && job.outgoing.size === outgoingCount) job.dueAt = null;
-        screenFor(conv)?.setTyping(false);
+        if (!getSettings().enabled || job.request?.signal.aborted) return;
+        const screen = screenFor(conv);
+        screen?.setTyping(false);
+        if (job.dueAt == null) {
+            screen?.setRetry(target?.replyTo ?? lastUnreadOutgoing(conv.views())?.id);
+        }
         const reason = error instanceof ReplyError ? error.message : 'не удалось подготовить ответ';
         fail('персонаж не ответил', reason);
-        toast('error', `Персонаж не ответил: ${reason}`);
+        if (!screen) toast('error', `Персонаж не ответил: ${reason}`);
     } finally {
         job.running = false;
         job.request = undefined;
@@ -172,10 +222,10 @@ async function runReply(job) {
     }
 }
 
-function onUserMessage(conv, character, id, sentAt, snapshot) {
+function onUserMessage(conv, character, id, sentAt, snapshot, immediate = false) {
     const settings = getSettings();
     if (!settings.enabled) return;
-    const dueAt = sentAt + settings.replyWait;
+    const dueAt = immediate ? sentAt : sentAt + settings.replyWait;
     let job = replyQueues.get(conv.key);
     if (!job) {
         job = { conv: conv.retain(), character, outgoing: new Map(), dueAt, running: false };
@@ -184,6 +234,24 @@ function onUserMessage(conv, character, id, sentAt, snapshot) {
     job.outgoing.set(id, snapshot);
     job.dueAt = dueAt;
     scheduleReply(job);
+}
+
+export async function resetCurrentMemory() {
+    const ctx = getCtx();
+    const character = ctx.characters?.[ctx.characterId];
+    if (!character || ctx.groupId) return toast('warning', 'Выберите персонажа, чтобы сбросить память.');
+    if (activeSvyazChat(ctx)) return toast('warning', SVYAZ_CHAT_WARNING);
+    if (!window.confirm('Сбросить память переписки с текущим персонажем? Сообщения сохранятся.')) return;
+    let conv;
+    try {
+        conv = await openConversation(character);
+        if (await conv.resetSummary()) toast('success', 'Память переписки сброшена.');
+        else toast('info', 'У этой переписки пока нет памяти.');
+    } catch {
+        toast('error', 'Не удалось сбросить память переписки.');
+    } finally {
+        conv?.release();
+    }
 }
 
 export async function openForCurrentCharacter() {
@@ -214,19 +282,18 @@ export async function openForCurrentCharacter() {
         const now = Date.now();
         const sending = conv.retain();
         try {
-            const ctx = getCtx();
-            const snapshot = { userName: ctx.name1, persona: ctx.powerUserSettings?.persona_description };
+            const snapshot = personaSnapshot();
             const name = snapshot.userName;
             finishReply(screen);
             visibleConversation.lastOutgoing = id;
+            screen.setRetry();
             screen.addMessage({
                 id, isUser: true, name, text: draft.text, ts: now,
                 images: draft.previewUrl ? [draft.previewUrl] : [],
             }, 'pending');
-            const saving = sending.append(async () => {
-                if (isOpenInTavern(sending)) throw new Error('файл переписки открыт в обычном чате SillyTavern');
-                const url = draft.file ? await uploadImage(draft.file, ch.name) : null;
-                return createMessage({ id, isUser: true, name, text: draft.text, images: url ? [url] : [], now });
+            const message = createMessage({ id, isUser: true, name, text: draft.text, now });
+            const saving = sending.append(message, {
+                imageFile: draft.file, upload: () => uploadImage(draft.file, ch.name),
             });
             onUserMessage(sending, ch, id, now, snapshot);
             const saved = await saving;
@@ -235,6 +302,29 @@ export async function openForCurrentCharacter() {
         } catch (e) {
             fail('отправка не удалась', e);
             screen.setState(id, 'failed');
+            toast('error', 'Не удалось сохранить сообщение.');
+        } finally {
+            sending.release();
+        }
+    }
+
+    async function retryOutgoing(id, screen) {
+        const view = conv.views().find(view => view.id === id && view.isUser);
+        if (!view) return;
+        const sending = conv.retain();
+        try {
+            finishReply(screen);
+            visibleConversation.lastOutgoing = id;
+            screen.setRetry();
+            screen.setState(id, 'pending');
+            const saving = sending.retry(id);
+            onUserMessage(sending, ch, id, Date.now(), personaSnapshot(view));
+            const saved = await saving;
+            const visible = screenFor(sending);
+            if (visible) showSaved(visible, saved);
+        } catch (error) {
+            screenFor(sending)?.setState(id, 'failed');
+            fail('повтор отправки не удался', error);
             toast('error', 'Не удалось сохранить сообщение.');
         } finally {
             sending.release();
@@ -259,6 +349,13 @@ export async function openForCurrentCharacter() {
             views,
             enterSends: () => getSettings().enterSends,
             onSend: send,
+            onRetry(id, screen) {
+                const view = conv.views().find(view => view.id === id && view.isUser && view.state !== 'failed');
+                if (!view || replyQueues.has(conv.key) || !getSettings().enabled) return;
+                screen.setRetry();
+                onUserMessage(conv, ch, id, Date.now(), personaSnapshot(view), true);
+            },
+            onRetryOutgoing: retryOutgoing,
             onClose() {
                 if (visibleConversation?.key === conv.key) visibleConversation = undefined;
                 conv.release();
@@ -266,6 +363,7 @@ export async function openForCurrentCharacter() {
         });
         visibleConversation = { key: conv.key, screen };
         for (const id of readUpTo(views)) screen.setRead(id, true);
+        if (!replyQueues.has(conv.key)) screen.setRetry(lastUnreadOutgoing(views)?.id);
     } catch (e) {
         conv.release();
         fail('не удалось открыть экран', e);

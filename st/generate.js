@@ -27,9 +27,7 @@ export function getReplyProfiles() {
     }
 }
 
-async function requestProfile(ctx, profileId, messages, maxTokens, signal) {
-    if (signal?.aborted || !getSettings(ctx).enabled) return CANCELLED;
-    const service = profileService(ctx);
+export function getReplyProfile(ctx, profileId, service = profileService(ctx)) {
     if (!service?.getProfile || !service.sendRequest) throw new ReplyError('менеджер подключений недоступен');
     let profile;
     try {
@@ -39,26 +37,39 @@ async function requestProfile(ctx, profileId, messages, maxTokens, signal) {
     }
     if (!profile) throw new ReplyError('профиль не найден');
     if (!isChatProfile(ctx, profile)) throw new ReplyError('профиль должен использовать Chat Completion');
-    const response = await service.sendRequest(profileId, messages, maxTokens, { includePreset: false });
+    return profile;
+}
+
+async function requestProfile(ctx, profileId, messages, maxTokens, { signal, photoPrompt }) {
+    if (signal?.aborted || !getSettings(ctx).enabled) return CANCELLED;
+    const service = profileService(ctx);
+    const profile = getReplyProfile(ctx, profileId, service);
+    if (photoPrompt?.allowsImages(ctx, profile)) messages = photoPrompt.messages;
+    const response = await service.sendRequest(profileId, messages, maxTokens, {
+        includePreset: false, ...(signal && { signal }),
+    });
     return response?.content;
 }
 
-function prepareRawPrompt(ctx, prompt, { api, prepared, charName, userName }) {
+function prepareRawPrompt(ctx, prompt, { api, prepared, charName, userName, photoPrompt }) {
     const isChat = api === 'openai';
     const events = getEventTypes(ctx);
     const promptReady = isChat ? events.CHAT_COMPLETION_PROMPT_READY : events.GENERATE_AFTER_COMBINE_PROMPTS;
     const settingsReady = isChat ? events.CHAT_COMPLETION_SETTINGS_READY : events.TEXT_COMPLETION_SETTINGS_READY;
     const source = ctx.eventSource;
     if (!promptReady || !source?.makeFirst || !source.removeListener) {
-        if (prompt.some(message => RAW_MACROS.test(message.content))) throw new ReplyError('обработка промпта недоступна');
+        if (prompt.some(message => Array.isArray(message.content) || RAW_MACROS.test(message.content))) {
+            throw new ReplyError('обработка промпта недоступна');
+        }
         return () => {};
     }
 
     // В ST 1.19 макросы раскрываются до события готовности промпта.
     const prefix = `svz-${newMessageId()}-`;
     const originals = new Map();
+    const textContents = photoPrompt && prompt.map(message => message.content);
     for (const [index, message] of prompt.entries()) {
-        if (isChat && !RAW_MACROS.test(message.content)) continue;
+        if (isChat && !Array.isArray(message.content) && !RAW_MACROS.test(message.content)) continue;
         const token = `${prefix}${index}-end`;
         originals.set(token, message.content);
         message.content = token;
@@ -71,7 +82,9 @@ function prepareRawPrompt(ctx, prompt, { api, prepared, charName, userName }) {
     function restorePrompt(data) {
         if (isChat) {
             if (data.chat !== prompt) return;
-            for (const message of prompt) message.content = restore(message.content);
+            for (const message of prompt) {
+                if (originals.has(message.content)) message.content = originals.get(message.content);
+            }
         } else {
             if (!data.prompt?.includes(prefix)) return;
             combinedPrompt = restore(data.prompt);
@@ -87,13 +100,26 @@ function prepareRawPrompt(ctx, prompt, { api, prepared, charName, userName }) {
             if (charName) data.char_name = charName;
             if (userName) data.user_name = userName;
             data.group_names = [];
+            // К этому событию ST уже выбрала модель и собрала адрес назначения.
+            if (photoPrompt?.allowsImages(getCtx(), undefined, data)) {
+                for (const [index, message] of prompt.entries()) {
+                    const inline = photoPrompt.messages[index];
+                    if (Array.isArray(inline?.content) && message.role === 'user'
+                        && message.content === textContents[index] && data.messages.includes(message)) {
+                        message.content = inline.content;
+                    }
+                }
+            }
         }
         source.removeListener(settingsReady, onSettings);
         // ST восстанавливает общий лимит токенов в конце подготовки запроса.
         preparedTimer = setTimeout(prepared, 0);
     }
     source.makeFirst(promptReady, restorePrompt);
-    if (settingsReady) source.on(settingsReady, onSettings);
+    if (settingsReady) {
+        if (photoPrompt && source.makeLast) source.makeLast(settingsReady, onSettings);
+        else source.on(settingsReady, onSettings);
+    }
     return () => {
         source.removeListener(promptReady, restorePrompt);
         if (settingsReady) source.removeListener(settingsReady, onSettings);
@@ -101,20 +127,25 @@ function prepareRawPrompt(ctx, prompt, { api, prepared, charName, userName }) {
     };
 }
 
-async function sendRaw(messages, maxTokens, { charName, userName, conversation, signal }, prepared) {
+async function sendRaw(messages, maxTokens, { charName, userName, conversation, signal, quiet, photoPrompt }, prepared) {
     const ctx = getCtx();
-    if (signal?.aborted || !getSettings(ctx).enabled) return CANCELLED;
+    const settings = getSettings(ctx);
+    if (signal?.aborted || !settings.enabled || (quiet && !settings.memoryEnabled)) return CANCELLED;
     if (conversation && isOpenInTavern(conversation, ctx)) throw new ReplyError('файл открыт в обычном чате SillyTavern');
     if (!ctx.generateRawData || !ctx.extractMessageFromData) throw new ReplyError('генерация недоступна');
     const api = ctx.mainApi;
     const isChat = api === 'openai';
     const prompt = messages.map(message => {
         const copy = { ...message };
+        if (Array.isArray(copy.content)) {
+            copy.content = isChat ? structuredClone(copy.content)
+                : copy.content.filter(block => block.type === 'text').map(block => block.text).join('');
+        }
         if (!isChat && copy.role === 'user') copy.name = userName;
         if (!isChat && copy.role === 'assistant') copy.name = charName;
         return copy;
     });
-    const unbind = prepareRawPrompt(ctx, prompt, { api, prepared, charName, userName });
+    const unbind = prepareRawPrompt(ctx, prompt, { api, prepared, charName, userName, photoPrompt });
     try {
         const data = await ctx.generateRawData({ prompt, api, responseLength: maxTokens, instructOverride: true });
         return data == null ? '' : ctx.extractMessageFromData(data, api);
@@ -135,12 +166,32 @@ async function requestRaw(messages, maxTokens, options) {
     }
 }
 
-export async function generateReply(messages, { profileId, maxTokens, charName, userName, conversation, signal }) {
+async function requestQuietChat(messages, maxTokens, { charName, userName, conversation }) {
+    const api = await import('/scripts/openai.js');
+    const ctx = getCtx();
+    const current = getSettings(ctx);
+    if (!current.enabled || !current.memoryEnabled) return CANCELLED;
+    if (conversation && isOpenInTavern(conversation, ctx)) return CANCELLED;
+    const settings = { ...api.oai_settings, openai_max_tokens: maxTokens, request_images: false, enable_web_search: false };
+    const model = api.getChatCompletionModel(settings);
+    const { generate_data: payload } = await api.createGenerationParameters(settings, model, 'quiet', messages);
+    const response = await ctx.ChatCompletionService.sendRequest({
+        ...payload, char_name: charName, user_name: userName, group_names: [],
+    });
+    return response?.content;
+}
+
+export async function generateReply(messages, { profileId, maxTokens, charName, userName, conversation,
+    signal, quiet = false, photoPrompt }) {
     let text;
     try {
-        text = profileId
-            ? await requestProfile(getCtx(), profileId, messages, maxTokens, signal)
-            : await requestRaw(messages, maxTokens, { charName, userName, conversation, signal });
+        const ctx = getCtx();
+        const options = { charName, userName, conversation, signal, quiet, photoPrompt };
+        if (quiet && !getSettings(ctx).memoryEnabled) return null;
+        if (conversation && isOpenInTavern(conversation, ctx)) throw new ReplyError('файл открыт в обычном чате SillyTavern');
+        if (profileId) text = await requestProfile(ctx, profileId, messages, maxTokens, options);
+        else if (quiet && ctx.mainApi === 'openai') text = await requestQuietChat(messages, maxTokens, options);
+        else text = await requestRaw(messages, maxTokens, options);
     } catch (error) {
         if (error instanceof ReplyError) throw error;
         if (error?.message === 'No message generated') throw new ReplyError(EMPTY_REPLY);

@@ -10,7 +10,7 @@ export function messageId(message) {
 export function createMessage({ id, isUser, name, text = '', images = [], now = Date.now(), replyTo }) {
     const extra = {};
     if (id) extra.svyazId = id;
-    if (replyTo) extra.svyazReplyTo = replyTo;
+    if (replyTo != null) extra.svyazReplyTo = replyTo;
     const urls = images.filter(u => typeof u === 'string' && u);
     if (urls.length) extra.media = urls.map(url => ({ url, type: 'image', source: 'upload' }));
     return {
@@ -38,6 +38,8 @@ function imagesOf(message, origin) {
 // Сообщение ST -> вид для экрана. Служебные (is_system) и не-объекты -> null.
 export function toView(m, id, origin) {
     if (!m || typeof m !== 'object' || m.is_system) return null;
+    const replyTo = m.extra?.svyazReplyTo;
+    const caption = m.extra?.svyazCaption;
     return {
         id: messageId(m) ?? id,
         isUser: !!m.is_user,
@@ -45,7 +47,8 @@ export function toView(m, id, origin) {
         text: typeof m.mes === 'string' ? m.mes : '',
         images: imagesOf(m, origin),
         ts: parseSendDate(m.send_date),
-        ...(typeof m.extra?.svyazReplyTo === 'string' && { replyTo: m.extra.svyazReplyTo }),
+        ...((typeof replyTo === 'string' || Number.isInteger(replyTo)) && { replyTo }),
+        ...(typeof caption === 'string' && caption.trim() && { caption: caption.trim() }),
     };
 }
 
@@ -62,4 +65,10 @@ export function toViews(msgs, origin) {
         views.push(view);
     }
     return views;
+}
+
+export function sameMessageView(view, other) {
+    return !!other && other.id === view.id && other.isUser === view.isUser && other.name === view.name
+        && other.text === view.text && other.ts === view.ts && other.replyTo === view.replyTo
+        && JSON.stringify(other.images) === JSON.stringify(view.images);
 }

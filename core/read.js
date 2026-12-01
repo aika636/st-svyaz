@@ -13,3 +13,8 @@ export function readUpTo(views) {
     }
     return new Set([...outgoing.keys()].slice(0, readThrough));
 }
+
+export function lastUnreadOutgoing(views) {
+    const readIds = readUpTo(views);
+    return views.findLast(view => view.isUser && view.state !== 'failed' && !readIds.has(view.id));
+}

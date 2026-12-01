@@ -5,6 +5,7 @@ import { getReplyProfiles } from '../st/generate.js';
 const CURRENT_CONNECTION = 'Текущее подключение таверны';
 const NUMBER_FIELDS = {
     historyLength: 'svz_history_length',
+    summaryEvery: 'svz_summary_every',
     maxTokens: 'svz_max_tokens',
     replyWait: 'svz_reply_wait',
 };
@@ -32,7 +33,7 @@ function bindProfileSelect(select) {
     }
 }
 
-export async function mountSettingsPanel(onOpen, onDisable) {
+export async function mountSettingsPanel(onOpen, onDisable, onResetMemory) {
     const host = document.getElementById('extensions_settings');
     if (!host || host.querySelector('.svz-settings')) return;
     try {
@@ -48,6 +49,12 @@ export async function mountSettingsPanel(onOpen, onDisable) {
             if (!patchSettings({ enabled: en.checked }).enabled) onDisable?.();
         });
         ent.addEventListener('change', () => patchSettings({ enterSends: ent.checked }));
+        const memory = wrap.querySelector('#svz_memory_enabled');
+        memory.checked = s.memoryEnabled;
+        memory.addEventListener('change', () => patchSettings({ memoryEnabled: memory.checked }));
+        const imageMode = wrap.querySelector('#svz_image_mode');
+        imageMode.value = s.imageMode;
+        imageMode.addEventListener('change', () => patchSettings({ imageMode: imageMode.value }));
         bindProfileSelect(wrap.querySelector('#svz_profile_id'));
         for (const [key, id] of Object.entries(NUMBER_FIELDS)) {
             const input = wrap.querySelector(`#${id}`);
@@ -63,6 +70,7 @@ export async function mountSettingsPanel(onOpen, onDisable) {
         extra.value = s.extraPrompt;
         extra.addEventListener('input', () => patchSettings({ extraPrompt: extra.value }));
         wrap.querySelector('#svz_open').addEventListener('click', onOpen);
+        wrap.querySelector('#svz_reset_memory').addEventListener('click', onResetMemory);
         host.append(...wrap.children);
     } catch (e) {
         fail('панель настроек не создана', e);

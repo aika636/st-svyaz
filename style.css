@@ -74,6 +74,21 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
 .svz-text { white-space: pre-wrap; }
 .svz-img { display: block; max-width: 100%; max-height: 50dvh; }
 .svz-time { display: block; }
+.svz-msg--failed .svz-time:has(.svz-retry-send) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0 8px;
+}
+.svz-retry {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0 8px;
+}
 
 .svz-typing { flex: 0 0 auto; }
 .svz-jump {
@@ -118,8 +133,14 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
     min-height: 0;
     overflow-y: auto;
 }
-.svz-settings .text_pole {
+.svz-settings :is(.text_pole, .svz-reset-memory) {
     box-sizing: border-box;
     max-width: 100%;
+    min-height: 44px;
+}
+.svz-settings .svz-reset-memory { display: block; }
+.svz-settings .checkbox_label {
+    display: flex;
+    align-items: center;
     min-height: 44px;
 }

@@ -53,7 +53,7 @@ function goBack() {
     try { history.back(); } catch { onBack(); }
 }
 
-// opts: { name, avatarUrl, views, enterSends, status, onSend(draft, api), onClose() }
+// opts: { name, avatarUrl, views, enterSends, status, onSend(draft, api), onRetry(id, api), onRetryOutgoing(id, api), onClose() }
 // draft: { text, file }. Возвращает api экрана; повторный вызов закрывает предыдущий экран.
 export function openScreen(opts) {
     current?.close(true);
@@ -71,6 +71,13 @@ export function openScreen(opts) {
 
     const feed = el('main', 'svz-feed');
     const empty = el('div', 'svz-empty'); empty.textContent = 'Сообщений пока нет';
+    const retry = el('div', 'svz-retry');
+    const retryText = el('span', 'svz-retry-text', { role: 'status' });
+    retryText.textContent = 'Не удалось получить ответ';
+    const retryButton = button('svz-retry-button', 'Повторить', 'Повторить');
+    retry.append(retryText, retryButton);
+    let retryAfter;
+    retryButton.addEventListener('click', () => opts.onRetry?.(retryAfter, api));
     const typing = el('div', 'svz-typing'); typing.hidden = true;
     const typingDots = el('span', 'svz-typing-dots', { 'aria-hidden': 'true' });
     typingDots.append(el('i'), el('i'), el('i'));
@@ -173,7 +180,12 @@ export function openScreen(opts) {
         m.dataset.svzId = id;
 
         const bubble = el('div', 'svz-bubble');
-        const images = v.images ?? [];
+        const images = [...(v.images ?? [])];
+        if (v.previewFile) {
+            const url = URL.createObjectURL(v.previewFile);
+            blobUrls.push(url);
+            images.push(url);
+        }
         m.classList.toggle('svz-msg--has-image', images.length > 0);
         m.classList.toggle('svz-msg--only-image', images.length > 0 && !v.text?.trim());
         for (const url of images) {
@@ -183,15 +195,21 @@ export function openScreen(opts) {
         }
         if (v.text) { const t = el('div', 'svz-text'); t.textContent = v.text; bubble.append(t); }
         const time = el('span', 'svz-time'); time.textContent = formatTime(v.ts);
+        let retryOutgoing;
         if (v.isUser) {
             const read = el('span', 'svz-read', { role: 'img', 'aria-label': 'Прочитано', title: 'Прочитано' });
             read.textContent = '✓✓';
             read.hidden = true;
             time.append(read);
+            if (opts.onRetryOutgoing) {
+                retryOutgoing = button('svz-retry-send', 'Повторить отправку', 'Повторить отправку');
+                retryOutgoing.addEventListener('click', () => opts.onRetryOutgoing(v.id, api));
+                time.prepend(retryOutgoing);
+            }
         }
         bubble.append(time);
         m.append(bubble);
-        const row = { view: v, element: m };
+        const row = { view: v, element: m, retryOutgoing };
         byId.set(id, row);
         displayed.push(row);
         appendRow(row);
@@ -224,6 +242,7 @@ export function openScreen(opts) {
         feed.replaceChildren(empty);
         empty.hidden = displayed.length > 0;
         for (const row of displayed) appendRow(row);
+        placeRetry();
         if (!followsEnd) feed.scrollTop = scrollTop;
         keepFeedPosition();
     }
@@ -231,9 +250,26 @@ export function openScreen(opts) {
     function setState(id, state) {
         const row = byId.get(String(id));
         if (!row) return;
+        const changed = row.state !== state;
         row.state = state;
         row.element.classList.toggle('svz-msg--pending', state === 'pending');
         row.element.classList.toggle('svz-msg--failed', state === 'failed');
+        if (row.retryOutgoing) row.retryOutgoing.hidden = state !== 'failed';
+        if (changed && root.isConnected) keepFeedPosition();
+    }
+
+    function placeRetry() {
+        const anchor = retryAfter == null ? null : byId.get(String(retryAfter))?.element;
+        if (anchor) anchor.after(retry);
+        else retry.remove();
+    }
+
+    function setRetry(id) {
+        if (retryAfter === id) return;
+        if (root.isConnected) onScroll();
+        retryAfter = id;
+        placeRetry();
+        if (root.isConnected) keepFeedPosition();
     }
 
     function setRead(id, on) {
@@ -347,7 +383,7 @@ export function openScreen(opts) {
 
     const hasMessage = id => byId.has(String(id));
     const api = {
-        el: root, addMessage, hasMessage, syncMessages, setState, setRead, setStatus, setTyping,
+        el: root, addMessage, hasMessage, syncMessages, setState, setRead, setStatus, setTyping, setRetry,
         scrollToEnd, close, signal: lifetime.signal, isOpen: () => !closed,
     };
     current = api;

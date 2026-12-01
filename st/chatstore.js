@@ -1,4 +1,6 @@
-import { messageId, toViews } from '../core/message.js';
+import { messageId, sameMessageView, toViews } from '../core/message.js';
+import { pendingForSummary } from '../core/memory.js';
+import { readUpTo } from '../core/read.js';
 import { userImageUrl } from '../core/image-path.js';
 import { makeFileName, makeHeader, splitChat, hasSvyazMark, isSvyazFileName } from '../core/chatfile.js';
 import { getCtx, isOpenInTavern } from './ctx.js';
@@ -89,27 +91,44 @@ function conversationFor(avatar, file, chat) {
         }
     }
 
-    function save(replyTo) {
+    async function writeFile(nextHeader, nextMessages, onUncertain) {
+        await post('/api/chats/save', {
+            avatar_url: avatar, file_name: file, chat: [nextHeader, ...nextMessages], force: true,
+        }, onUncertain);
+        hasFile = true;
+        forgetDraft();
+        header = nextHeader;
+        messages = nextMessages;
+    }
+
+    function savedViews() {
+        return toViews(messages, location.origin);
+    }
+
+    function save({ replyTo, positionalTarget, retryId } = {}) {
         return withWriteLock(avatar, async () => {
             checkActiveFile();
             const pending = unsaved;
             const fresh = await refresh({ chooseName: true });
-            if (replyTo != null && (!fresh || !messages.some(message =>
-                message.is_user && !message.is_system && messageId(message) === replyTo))) return null;
+            if (replyTo != null) {
+                if (!fresh) return null;
+                const views = savedViews();
+                const target = views.find(view => view.isUser && view.id === replyTo);
+                const shifted = positionalTarget && !sameMessageView(positionalTarget, target);
+                if (!target || shifted || readUpTo(views).has(replyTo)) return null;
+            }
             if (!fresh) throw new Error('файл переписки изменился');
             checkActiveFile();
-            const writable = unsaved.filter(entry => !entry.uncertain);
+            const writable = retryId == null
+                ? unsaved.filter(entry => !entry.uncertain && !entry.prepareImage)
+                : unsaved.filter(entry => messageId(entry.message) === retryId);
             if (writable.length) {
                 const nextMessages = [...messages, ...writable.map(entry => entry.message)];
-                await post('/api/chats/save', {
-                    avatar_url: avatar, file_name: file, chat: [header, ...nextMessages], force: true,
-                }, () => {
+                await writeFile(header, nextMessages, () => {
                     for (const entry of writable) entry.uncertain = true;
                 });
-                hasFile = true;
-                forgetDraft();
-                messages = nextMessages;
-                unsaved = unsaved.filter(entry => entry.uncertain);
+                const written = new Set(writable);
+                unsaved = unsaved.filter(entry => !written.has(entry));
             }
             const remaining = new Set(unsaved);
             return pending.filter(entry => !remaining.has(entry)).map(entry => messageId(entry.message));
@@ -117,10 +136,21 @@ function conversationFor(avatar, file, chat) {
     }
 
     function views() {
-        const failedMessages = unsaved.map(entry => entry.message);
-        const failedIds = new Set(failedMessages.map(messageId));
-        return toViews([...messages, ...failedMessages], location.origin)
-            .map(view => failedIds.has(view.id) ? { ...view, state: 'failed' } : view);
+        const failed = new Map(unsaved.map(entry => [messageId(entry.message), entry]));
+        return toViews([...messages, ...unsaved.map(entry => entry.message)], location.origin).map(view => {
+            const entry = failed.get(view.id);
+            if (!entry) return view;
+            return { ...view, state: 'failed', ...(entry.prepareImage && { previewFile: entry.imageFile }) };
+        });
+    }
+
+    async function prepareImage(entry) {
+        checkActiveFile();
+        const url = await entry.prepareImage();
+        const extra = { ...entry.message.extra, media: [{ url, type: 'image', source: 'upload' }] };
+        entry.message = { ...entry.message, extra };
+        entry.prepareImage = undefined;
+        entry.imageFile = undefined;
     }
 
     function useName(name) {
@@ -141,14 +171,14 @@ function conversationFor(avatar, file, chat) {
         unsaved = unsaved.filter(entry => !savedIds.has(messageId(entry.message)));
     }
 
-    async function refresh({ chooseName = false } = {}) {
+    async function refresh({ chooseName = false, findExisting = false } = {}) {
         if (hasFile) {
             const fresh = await readFile(avatar, file);
             if (!hasSvyazMark(fresh.header)) return false;
             useFile(file, fresh);
             return true;
         }
-        if (!unsaved.length) return true;
+        if (!unsaved.length && !findExisting) return true;
         const listed = new Set(await listFiles(avatar));
         for (const candidate of listed) {
             const fresh = await readFile(avatar, candidate);
@@ -173,7 +203,7 @@ function conversationFor(avatar, file, chat) {
         }
     }
 
-    function append(messageOrPrepare, { retryOnFailure = true, replyTo } = {}) {
+    function append(messageOrPrepare, { retryOnFailure = true, replyTo, positionalTarget, imageFile, upload } = {}) {
         return enqueue(async () => {
             const prepared = typeof messageOrPrepare === 'function' ? await messageOrPrepare() : messageOrPrepare;
             const isBatch = Array.isArray(prepared);
@@ -181,24 +211,91 @@ function conversationFor(avatar, file, chat) {
                 : { ...message, extra: { ...message.extra, svyazId: newMessageId() } });
             if (!batch.length) return { messages: [], confirmedIds: [] };
             const entries = batch.map(message => ({ message, uncertain: false }));
+            if (imageFile) Object.assign(entries[0], { imageFile, prepareImage: upload });
             unsaved.push(...entries);
             function removeBatch() {
                 const discarded = new Set(entries);
                 unsaved = unsaved.filter(entry => !discarded.has(entry));
             }
             try {
-                const confirmedIds = await save(replyTo);
+                if (imageFile) await prepareImage(entries[0]);
+                const confirmedIds = await save({ replyTo, positionalTarget });
                 if (!confirmedIds) {
                     removeBatch();
                     return null;
                 }
-                const savedViews = views();
-                return isBatch ? { messages: batch, confirmedIds, views: savedViews }
-                    : { message: batch[0], confirmedIds, views: savedViews };
+                return isBatch ? { messages: batch, confirmedIds, views: views() }
+                    : { message: entries[0].message, confirmedIds, views: views() };
             } catch (error) {
                 if (!retryOnFailure) removeBatch();
                 throw error;
             }
+        });
+    }
+
+    function mergeFile(update) {
+        return enqueue(() => withWriteLock(avatar, async () => {
+            checkActiveFile();
+            if (!await refresh({ findExisting: true }) || !hasFile) return false;
+            checkActiveFile();
+            const change = update();
+            if (!change) return false;
+            await writeFile(change.header ?? header, change.messages ?? messages);
+            return true;
+        }));
+    }
+
+    function memory() {
+        const { summary, summaryResetId } = header.chat_metadata.svyaz;
+        return { summary, summaryResetId };
+    }
+
+    function memoryHeader(fields) {
+        const metadata = header.chat_metadata;
+        return { ...header, chat_metadata: { ...metadata, svyaz: fields } };
+    }
+
+    function saveSummary(previous, pending, summary, { historyLength, summaryEvery }) {
+        return mergeFile(() => {
+            if (JSON.stringify(memory()) !== JSON.stringify(previous)) return;
+            const fresh = pendingForSummary(savedViews(), previous.summary, historyLength, summaryEvery);
+            const unchanged = pending.every((view, index) => sameMessageView(view, fresh[index]));
+            if (!unchanged) return;
+            return { header: memoryHeader({ ...header.chat_metadata.svyaz, summary }) };
+        });
+    }
+
+    function resetSummary() {
+        return mergeFile(() => {
+            const svyaz = { ...header.chat_metadata.svyaz, summaryResetId: newMessageId() };
+            delete svyaz.summary;
+            return { header: memoryHeader(svyaz) };
+        });
+    }
+
+    function saveCaptions(captions) {
+        return mergeFile(() => {
+            const views = savedViews();
+            let viewIndex = 0;
+            let changed = false;
+            const nextMessages = messages.map(message => {
+                if (message.is_system) return message;
+                const view = views[viewIndex++];
+                const captioned = captions.get(view.id);
+                if (!view.isUser || view.caption || !captioned
+                    || JSON.stringify(view.images) !== JSON.stringify(captioned.images)) return message;
+                changed = true;
+                return { ...message, extra: { ...message.extra, svyazCaption: captioned.caption } };
+            });
+            if (changed) return { messages: nextMessages };
+        });
+    }
+
+    function retry(id) {
+        return enqueue(async () => {
+            const entry = unsaved.find(entry => messageId(entry.message) === id);
+            if (entry?.prepareImage) await prepareImage(entry);
+            return { confirmedIds: await save({ retryId: id }), views: views() };
         });
     }
 
@@ -231,6 +328,26 @@ function conversationFor(avatar, file, chat) {
             async append(messageOrPrepare, options) {
                 requireOpen();
                 return append(messageOrPrepare, options);
+            },
+            async retry(id) {
+                requireOpen();
+                return retry(id);
+            },
+            memory() {
+                requireOpen();
+                return memory();
+            },
+            saveSummary(previous, pending, summary, settings) {
+                requireOpen();
+                return saveSummary(previous, pending, summary, settings);
+            },
+            resetSummary() {
+                requireOpen();
+                return resetSummary();
+            },
+            saveCaptions(captions) {
+                requireOpen();
+                return saveCaptions(captions);
             },
             retain() {
                 requireOpen();

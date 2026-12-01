@@ -1,5 +1,5 @@
 import { getCtx, getEventTypes, getSettings, log, warn, fail } from './st/ctx.js';
-import { cancelPendingReplies, openForCurrentCharacter } from './app.js';
+import { cancelPendingReplies, openForCurrentCharacter, resetCurrentMemory } from './app.js';
 import { mountSettingsPanel } from './ui/settings-panel.js';
 import { protectActiveChat } from './st/chat-guard.js';
 
@@ -46,7 +46,7 @@ function init() {
         getSettings();
         addWandItem();
         addSlash();
-        mountSettingsPanel(openForCurrentCharacter, cancelPendingReplies);
+        mountSettingsPanel(openForCurrentCharacter, cancelPendingReplies, resetCurrentMemory);
         log('готово');
     } catch (e) {
         fail('ошибка инициализации', e);
