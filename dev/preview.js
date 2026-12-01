@@ -1,4 +1,8 @@
 import { openScreen } from '../ui/screen.js';
+import { finishReply, playReply } from '../ui/reply-playback.js';
+import { replySchedule } from '../core/reply.js';
+
+const REPLY = ['Хорошо, я уже у моста', 'Заняла место у воды 🌿', 'Жду тебя!'];
 
 const THEMES = {
     dark: {
@@ -66,6 +70,8 @@ const theme = document.getElementById('svz-preview-theme');
 const empty = document.getElementById('svz-preview-empty');
 const typing = document.getElementById('svz-preview-typing');
 const reopenButton = document.getElementById('svz-preview-reopen');
+const replyButton = document.getElementById('svz-preview-reply');
+const unreadIds = new Set();
 let screen;
 let reopening = false;
 let nextId = 0;
@@ -80,16 +86,18 @@ function openChat() {
         document.documentElement.style.setProperty(`--SmartTheme${name}`, value);
     }
     const views = empty.checked ? [] : sampleMessages();
+    unreadIds.clear();
     screen = openScreen({
         name: 'Аня',
         avatarUrl: AVATAR,
         views,
         enterSends: () => true,
         onSend(draft, chat) {
+            finishReply(chat);
             const id = `out-${++nextId}`;
             const images = draft.previewUrl ? [draft.previewUrl] : [];
             chat.addMessage({ id, isUser: true, text: draft.text, images, ts: Date.now() });
-            setTimeout(() => chat.setRead(id, true), 1000);
+            unreadIds.add(id);
         },
         onClose() {
             screen = undefined;
@@ -141,10 +149,33 @@ async function showAttachment() {
     file.dispatchEvent(new Event('change'));
 }
 
+async function showReply() {
+    if (!screen) return;
+    const chat = screen;
+    replyButton.disabled = true;
+    typing.checked = false;
+    showTyping();
+    if (!unreadIds.size) {
+        const id = `out-${++nextId}`;
+        chat.addMessage({ id, isUser: true, text: 'Уже выхожу!', ts: Date.now() });
+        unreadIds.add(id);
+    }
+    const readIds = new Set(unreadIds);
+    unreadIds.clear();
+    const { typingAt, sendDates } = replySchedule(REPLY);
+    const views = REPLY.map((text, index) => ({ id: `in-${++nextId}`, text, ts: sendDates[index] }));
+    try {
+        await playReply(chat, views, { readIds, typingAt });
+    } finally {
+        replyButton.disabled = false;
+    }
+}
+
 theme.addEventListener('change', resetChat);
 empty.addEventListener('change', resetChat);
 typing.addEventListener('change', showTyping);
 reopenButton.addEventListener('click', openChat);
+replyButton.addEventListener('click', showReply);
 document.getElementById('svz-preview-emoji').addEventListener('click', () => {
     screen?.el.querySelector('.svz-emoji-btn').click();
 });

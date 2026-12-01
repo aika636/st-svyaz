@@ -1,6 +1,38 @@
-import { getSettings, patchSettings, fail } from '../st/ctx.js';
+import { LIMITS } from '../core/settings.js';
+import { getCtx, getEventTypes, getSettings, patchSettings, fail } from '../st/ctx.js';
+import { getReplyProfiles } from '../st/generate.js';
 
-export async function mountSettingsPanel(onOpen) {
+const CURRENT_CONNECTION = 'Текущее подключение таверны';
+const NUMBER_FIELDS = {
+    historyLength: 'svz_history_length',
+    maxTokens: 'svz_max_tokens',
+    replyWait: 'svz_reply_wait',
+};
+
+function bindProfileSelect(select) {
+    function refresh() {
+        const selected = getSettings().profileId;
+        const profiles = getReplyProfiles();
+        const options = profiles.map(profile => new Option(profile.name, profile.id));
+        if (selected && !profiles.some(profile => profile.id === selected)) {
+            const missing = new Option(CURRENT_CONNECTION, selected);
+            missing.hidden = true;
+            options.push(missing);
+        }
+        select.replaceChildren(new Option(CURRENT_CONNECTION, ''), ...options);
+        select.value = selected;
+    }
+
+    refresh();
+    select.addEventListener('change', () => patchSettings({ profileId: select.value }));
+    const ctx = getCtx();
+    const events = getEventTypes(ctx);
+    for (const event of [events.CONNECTION_PROFILE_CREATED, events.CONNECTION_PROFILE_UPDATED, events.CONNECTION_PROFILE_DELETED]) {
+        if (event) ctx.eventSource?.on(event, refresh);
+    }
+}
+
+export async function mountSettingsPanel(onOpen, onDisable) {
     const host = document.getElementById('extensions_settings');
     if (!host || host.querySelector('.svz-settings')) return;
     try {
@@ -12,8 +44,24 @@ export async function mountSettingsPanel(onOpen) {
         const ent = wrap.querySelector('#svz_enter_sends');
         en.checked = s.enabled;
         ent.checked = s.enterSends;
-        en.addEventListener('change', () => patchSettings({ enabled: en.checked }));
+        en.addEventListener('change', () => {
+            if (!patchSettings({ enabled: en.checked }).enabled) onDisable?.();
+        });
         ent.addEventListener('change', () => patchSettings({ enterSends: ent.checked }));
+        bindProfileSelect(wrap.querySelector('#svz_profile_id'));
+        for (const [key, id] of Object.entries(NUMBER_FIELDS)) {
+            const input = wrap.querySelector(`#${id}`);
+            input.min = LIMITS[key].min;
+            input.max = LIMITS[key].max;
+            input.value = s[key];
+            input.addEventListener('change', () => {
+                input.value = patchSettings({ [key]: input.valueAsNumber })[key];
+            });
+        }
+        const extra = wrap.querySelector('#svz_extra_prompt');
+        extra.maxLength = LIMITS.extraPrompt;
+        extra.value = s.extraPrompt;
+        extra.addEventListener('input', () => patchSettings({ extraPrompt: extra.value }));
         wrap.querySelector('#svz_open').addEventListener('click', onOpen);
         host.append(...wrap.children);
     } catch (e) {

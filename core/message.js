@@ -7,9 +7,10 @@ export function messageId(message) {
 }
 
 // Сообщение в формате чата ST (is_user, name, mes, send_date, extra).
-export function createMessage({ id, isUser, name, text = '', images = [], now = Date.now() }) {
+export function createMessage({ id, isUser, name, text = '', images = [], now = Date.now(), replyTo }) {
     const extra = {};
     if (id) extra.svyazId = id;
+    if (replyTo) extra.svyazReplyTo = replyTo;
     const urls = images.filter(u => typeof u === 'string' && u);
     if (urls.length) extra.media = urls.map(url => ({ url, type: 'image', source: 'upload' }));
     return {
@@ -44,11 +45,21 @@ export function toView(m, id, origin) {
         text: typeof m.mes === 'string' ? m.mes : '',
         images: imagesOf(m, origin),
         ts: parseSendDate(m.send_date),
+        ...(typeof m.extra?.svyazReplyTo === 'string' && { replyTo: m.extra.svyazReplyTo }),
     };
 }
 
 export function toViews(msgs, origin) {
-    const out = [];
-    (Array.isArray(msgs) ? msgs : []).forEach((m, i) => { const v = toView(m, i, origin); if (v) out.push(v); });
-    return out;
+    if (!Array.isArray(msgs)) return [];
+    const views = [];
+    const ids = new Set();
+    for (const [index, message] of msgs.entries()) {
+        const view = toView(message, index, origin);
+        if (!view) continue;
+        // Редактор ST может скопировать сообщение вместе с extra.svyazId.
+        if (ids.has(view.id)) view.id = index;
+        ids.add(view.id);
+        views.push(view);
+    }
+    return views;
 }

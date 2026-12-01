@@ -118,3 +118,8 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
     min-height: 0;
     overflow-y: auto;
 }
+.svz-settings .text_pole {
+    box-sizing: border-box;
+    max-width: 100%;
+    min-height: 44px;
+}

@@ -13,6 +13,16 @@
                 <input type="checkbox" id="svz_enter_sends">
                 <span>Enter отправляет сообщение (на компьютере)</span>
             </label>
+            <label for="svz_profile_id">Подключение для переписки</label>
+            <select class="text_pole" id="svz_profile_id"></select>
+            <label for="svz_history_length">Сообщений из истории</label>
+            <input class="text_pole" type="number" id="svz_history_length" inputmode="numeric">
+            <label for="svz_max_tokens">Максимум токенов ответа</label>
+            <input class="text_pole" type="number" id="svz_max_tokens" inputmode="numeric">
+            <label for="svz_reply_wait">Ожидание после сообщения (мс)</label>
+            <input class="text_pole" type="number" id="svz_reply_wait" inputmode="numeric">
+            <label for="svz_extra_prompt">Свои указания персонажу</label>
+            <textarea class="text_pole" id="svz_extra_prompt" rows="3"></textarea>
             <div class="menu_button menu_button_icon" id="svz_open">
                 <i class="fa-solid fa-comments"></i>
                 <span>Открыть переписку</span>

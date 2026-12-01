@@ -101,6 +101,8 @@ export function openScreen(opts) {
     feed.append(empty);
 
     const byId = new Map();
+    let displayed = [];
+    const lifetime = new AbortController();
     let lastKey = null;
     let lastMessage = null;
     let attached = null;
@@ -144,26 +146,31 @@ export function openScreen(opts) {
         rememberScroll(scroll);
     }
 
-    function addMessage(v, state) {
-        if (root.isConnected) onScroll();
-        empty.hidden = true;
-        const key = dayKey(v.ts);
+    function appendRow(row) {
+        const { view, element } = row;
+        const key = dayKey(view.ts);
         if (key !== lastKey) {
-            if (v.ts != null) {
+            if (view.ts != null) {
                 const day = el('div', 'svz-day');
-                day.textContent = dayLabel(v.ts);
+                day.textContent = dayLabel(view.ts);
                 feed.append(day);
             }
             lastKey = key;
         }
+        const series = messageSeries(lastMessage?.view, view);
+        element.classList.toggle('svz-msg--first', series.first);
+        element.classList.toggle('svz-msg--last', series.last);
+        if (!series.first) lastMessage.element.classList.remove('svz-msg--last');
+        lastMessage = row;
+        feed.append(element);
+    }
+
+    function addMessage(v, state) {
+        if (root.isConnected) onScroll();
+        empty.hidden = true;
         const m = el('div', `svz-msg ${v.isUser ? 'svz-msg--out' : 'svz-msg--in'}`);
         const id = String(v.id);
         m.dataset.svzId = id;
-        const series = messageSeries(lastMessage?.view, v);
-        m.classList.toggle('svz-msg--first', series.first);
-        m.classList.toggle('svz-msg--last', series.last);
-        if (!series.first) lastMessage.element.classList.remove('svz-msg--last');
-        lastMessage = { view: v, element: m };
 
         const bubble = el('div', 'svz-bubble');
         const images = v.images ?? [];
@@ -184,22 +191,53 @@ export function openScreen(opts) {
         }
         bubble.append(time);
         m.append(bubble);
-        feed.append(m);
-        byId.set(id, m);
+        const row = { view: v, element: m };
+        byId.set(id, row);
+        displayed.push(row);
+        appendRow(row);
         setState(id, state);
         if (root.isConnected) keepFeedPosition();
         return m;
     }
 
+    function syncMessages(views, hiddenIds) {
+        const ordered = [];
+        for (const view of views) {
+            if (!hasMessage(view.id)) {
+                if (hiddenIds?.has(view.id)) continue;
+                addMessage(view, view.state);
+            }
+            ordered.push(byId.get(String(view.id)));
+        }
+        const inFile = new Set(ordered);
+        for (const row of displayed) {
+            if (inFile.has(row)) continue;
+            if (row.state === 'pending' || row.state === 'failed') ordered.push(row);
+            else byId.delete(String(row.view.id));
+        }
+        if (ordered.length === displayed.length && ordered.every((row, index) => row === displayed[index])) return;
+
+        const scrollTop = feed.scrollTop;
+        displayed = ordered;
+        lastKey = null;
+        lastMessage = null;
+        feed.replaceChildren(empty);
+        empty.hidden = displayed.length > 0;
+        for (const row of displayed) appendRow(row);
+        if (!followsEnd) feed.scrollTop = scrollTop;
+        keepFeedPosition();
+    }
+
     function setState(id, state) {
-        const m = byId.get(String(id));
-        if (!m) return;
-        m.classList.toggle('svz-msg--pending', state === 'pending');
-        m.classList.toggle('svz-msg--failed', state === 'failed');
+        const row = byId.get(String(id));
+        if (!row) return;
+        row.state = state;
+        row.element.classList.toggle('svz-msg--pending', state === 'pending');
+        row.element.classList.toggle('svz-msg--failed', state === 'failed');
     }
 
     function setRead(id, on) {
-        const read = byId.get(String(id))?.querySelector('.svz-read');
+        const read = byId.get(String(id))?.element.querySelector('.svz-read');
         if (read) read.hidden = !on;
     }
 
@@ -288,6 +326,7 @@ export function openScreen(opts) {
     function destroy() {
         if (closed) return;
         closed = true;
+        lifetime.abort();
         feedResize.disconnect();
         window.removeEventListener('popstate', destroy);
         document.removeEventListener('keydown', onKey, true);
@@ -306,7 +345,11 @@ export function openScreen(opts) {
         destroy();
     }
 
-    const api = { el: root, addMessage, setState, setRead, setStatus, setTyping, scrollToEnd, close, isOpen: () => !closed };
+    const hasMessage = id => byId.has(String(id));
+    const api = {
+        el: root, addMessage, hasMessage, syncMessages, setState, setRead, setStatus, setTyping,
+        scrollToEnd, close, signal: lifetime.signal, isOpen: () => !closed,
+    };
     current = api;
     for (const view of opts.views ?? []) addMessage(view, view.state);
     document.body.append(root);

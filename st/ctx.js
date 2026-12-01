@@ -11,6 +11,10 @@ export function activeSvyazChat(ctx) {
     return isSvyazFileName(file) ? file : null;
 }
 
+export function isOpenInTavern({ file, avatar }, ctx = getCtx()) {
+    return activeSvyazChat(ctx) === file && ctx.characters?.[ctx.characterId]?.avatar === avatar;
+}
+
 export const log = (...a) => console.log('[Svyaz]', ...a);
 export const warn = (...a) => console.warn('[Svyaz]', ...a);
 export const fail = (...a) => console.error('[Svyaz]', ...a);
@@ -20,10 +24,10 @@ export function toast(kind, msg) {
 }
 
 // Настройки: мерж и починка при каждом чтении; в хранилище пишем только если что-то изменилось.
-export function getSettings() {
-    const ctx = getCtx();
+export function getSettings(ctx = getCtx()) {
     const store = ctx.extensionSettings;
-    const merged = mergeSettings(store[MODULE]);
+    const merged = mergeSettings(store?.[MODULE]);
+    if (!store) return merged;
     if (JSON.stringify(store[MODULE]) !== JSON.stringify(merged)) store[MODULE] = merged;
     return store[MODULE];
 }
