@@ -1,0 +1,6 @@
+# Локальные файлы разработки
+CLAUDE.md
+AGENTS.md
+.dev/
+
+node_modules/
