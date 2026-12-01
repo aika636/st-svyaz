@@ -8,4 +8,3 @@
 - Контекст: `getRequestHeaders`, `characters`, `characterId` (строка, может быть `undefined`), `groupId`, `name1` — доступны.
 - Вложения в сообщениях 1.19: `extra.media: [{url, type, source}]` (раньше `extra.image`).
 - `POST /api/images/upload` `{image (base64), format, ch_name, filename}` -> `{path}`; путь относительный к корню сервера, годится как `src`.
-- `node --test test/` на Node 24 не находит тесты (аргумент трактуется как модуль); работает `node --test` без аргумента и `node --test test/*.test.js`.
