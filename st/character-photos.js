@@ -1,4 +1,5 @@
 import { generatedPhotoUrl } from '../core/image-path.js';
+import { photoPromptStyle } from '../core/character-photo.js';
 import { getCtx, getSettings, isOpenInTavern, log } from './ctx.js';
 import { accountKey } from './account.js';
 
@@ -24,15 +25,23 @@ function imagineCommand(ctx) {
     if (command?.source === IMAGE_EXTENSION && typeof command.callback === 'function') return command;
 }
 
-function usesVideoModel(sd) {
-    if (!Object.hasOwn(VIDEO_MODELS, sd.source)) return false;
-    const select = globalThis.document?.getElementById('sd_model');
-    let model = sd.model;
+function selectedImageModel(sd) {
+    if (sd.source === 'huggingface') return sd.huggingface_model_id;
+    const select = globalThis.document?.getElementById?.('sd_model');
     // При устаревшем значении ST подставляет выбранную опцию перед генерацией.
-    if (select?.selectedOptions?.length && !Array.from(select.options).some(option => option.value === model)) {
-        model = select.selectedOptions[0].value;
+    if (select?.selectedOptions?.length && !Array.from(select.options).some(option => option.value === sd.model)) {
+        return select.selectedOptions[0].value;
     }
-    return VIDEO_MODELS[sd.source].test(model);
+    return sd.model;
+}
+
+export function currentPhotoPromptStyle(ctx = getCtx()) {
+    const sd = ctx.extensionSettings?.sd;
+    return sd ? photoPromptStyle(sd.source, selectedImageModel(sd)) : photoPromptStyle();
+}
+
+function usesVideoModel(sd) {
+    return Object.hasOwn(VIDEO_MODELS, sd.source) && VIDEO_MODELS[sd.source].test(selectedImageModel(sd));
 }
 
 async function sourceConfigured(ctx, sd, loadModule) {

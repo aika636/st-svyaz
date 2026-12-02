@@ -1,5 +1,18 @@
 import { dayKey, parseSendDate } from './time.js';
 
+const NATURAL_PHOTO_MODELS = [
+    /\b(?:gemini|imagen|imagegeneration|nano-banana)\b/i,
+    /\b(?:(?:chat)?gpt-image|dall-?e|grok|flux[12]?)\b/i,
+    /\b(?:seedream|ideogram|recraft|qwen-image|glm-image|cogview)\b/i,
+];
+
+export function photoPromptStyle(source, model) {
+    if (source === 'novel') return 'tags-danbooru';
+    if (source === 'openai' || source === 'google') return 'natural';
+    const modelName = typeof model === 'string' ? model.replaceAll('_', '-') : '';
+    return NATURAL_PHOTO_MODELS.some(family => family.test(modelName)) ? 'natural' : 'tags';
+}
+
 export function photoOf(message) {
     const photo = message?.extra?.svyazPhoto;
     if (!photo) return;

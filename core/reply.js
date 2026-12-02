@@ -13,6 +13,7 @@ const ACTION = /(?<=^|[\s\p{P}])(?<!\*)\*([^\s*](?:[^*\n]*[^\s*])?)\*(?!\*)(?=$|
 const MEDIA_TAG = /<\s*(?<closing>\/?)[ \t]*(?:(?<photo>photo)\s*|(?<voice>voice)\b(?<attrs>(?:[^>"'“”„‘’‚«»]|"[^"]*"|'[^']*'|“[^”]*”|„[^“]*“|‘[^’]*’|‚[^‘]*‘|«[^»]*»)*?))(?<selfClosing>\/?)\s*>/gi;
 const VOICE_EMOTION = /(?:^|\s)emo\s*=\s*(?:"([^"]*)"|'([^']*)'|“([^”]*)”|„([^“]*)“|‘([^’]*)’|‚([^‘]*)‘|«([^»]*)»|([^\s/]+(?:[ \t]+(?![\w:-]+[ \t]*=)[^\s/]+)?))/i;
 const DANGLING_VOICE_TAG = /<\s*\/?\s*voice\b[^>\n]*(?:>|$)/gim;
+const PUNCTUATION_ONLY = /^[\p{P}\s]+$/u;
 
 function speakerPrefix(name) {
     if (!name?.trim()) return null;
@@ -131,6 +132,20 @@ function splitMediaTags(paragraph, takeMedia, splitLines) {
 }
 
 const isMedia = part => part.photo || part.voice;
+const isPunctuationBubble = part => part && !isMedia(part) && PUNCTUATION_ONLY.test(part.text);
+
+function dropPunctuationAroundMedia(parts) {
+    const bubbles = [];
+    for (const part of parts) {
+        if (isMedia(part)) {
+            while (isPunctuationBubble(bubbles.at(-1))) bubbles.pop();
+        } else if (isPunctuationBubble(part) && bubbles.length && isMedia(bubbles.at(-1))) {
+            continue;
+        }
+        bubbles.push(part);
+    }
+    return bubbles;
+}
 
 function limitBubbles(parts, maxBubbles, countMedia) {
     const groups = [[]];
@@ -185,7 +200,7 @@ export function parseReplyParts(text, { charName, userName, maxBubbles = DEFAULT
     const bubbles = cleaned.some(part => part.text)
         ? cleaned.filter(part => isMedia(part) || part.text)
         : parts.map(part => isMedia(part) ? part : { text: part.text.replace(ACTION, '$1').trim() });
-    return limitBubbles(bubbles, maxBubbles, countMedia);
+    return limitBubbles(dropPunctuationAroundMedia(bubbles), maxBubbles, countMedia);
 }
 
 export function typingDelays(bubbles, { random = Math.random } = {}) {

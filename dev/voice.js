@@ -43,6 +43,7 @@ const context = {
         Svyaz: {
             voiceEnabled: true,
             ttsBaseUrl: new URL('../mock', location.href).href,
+            ttsModel: 'sample/model',
             voices: { [AVATAR]: { voice: 'sample-voice', speed: 1.05 } },
         },
     },

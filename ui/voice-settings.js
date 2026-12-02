@@ -10,6 +10,7 @@ const TEST_PHRASE = 'Привет! Хорошего тебе дня.';
 export function bindVoiceSettings(wrap, currentAvatar) {
     const enabled = wrap.querySelector('#svz_voice_enabled');
     const base = wrap.querySelector('#svz_tts_base_url');
+    const baseError = wrap.querySelector('#svz_tts_url_error');
     const key = wrap.querySelector('#svz_tts_key');
     key.value = '';
     const keyStatus = wrap.querySelector('#svz_tts_key_status');
@@ -22,8 +23,10 @@ export function bindVoiceSettings(wrap, currentAvatar) {
     const speed = wrap.querySelector('#svz_voice_speed');
     const test = wrap.querySelector('#svz_test_voice');
     const play = wrap.querySelector('#svz_play_voice_test');
+    const setupHint = wrap.querySelector('#svz_tts_setup_hint');
     const status = wrap.querySelector('#svz_test_voice_status');
     let shownAvatar;
+    let hasAddressDraft = false;
     let testing = false;
     let audio;
     let sampleUrl;
@@ -40,7 +43,12 @@ export function bindVoiceSettings(wrap, currentAvatar) {
         const avatar = currentAvatar();
         const profile = Object.hasOwn(settings.voices, avatar) ? settings.voices[avatar] : null;
         enabled.checked = settings.voiceEnabled;
-        base.value = settings.ttsBaseUrl;
+        if (!hasAddressDraft) base.value = settings.ttsBaseUrl;
+        const addressInput = base.value.trim();
+        const normalizedAddress = normalizeTtsBaseUrl(addressInput);
+        const invalidAddress = Boolean(addressInput && !normalizedAddress);
+        baseError.hidden = !invalidAddress;
+        base.setAttribute('aria-invalid', String(invalidAddress));
         keyStatus.hidden = removeKey.hidden = !settings.ttsKey;
         key.disabled = !settings.ttsBaseUrl;
         model.value = settings.ttsModel;
@@ -57,7 +65,10 @@ export function bindVoiceSettings(wrap, currentAvatar) {
         const supportsMp3 = supportsVoiceMp3(selectedModel);
         formatStatus.textContent = supportsMp3 ? '' : VOICE_FORMAT_ERROR;
         formatStatus.hidden = supportsMp3;
-        test.disabled = testing || !avatar || !supportsMp3 || !voiceConfig(settings, avatar) || !voiceSettingsCurrent(settings);
+        setupHint.hidden = Boolean(settings.ttsBaseUrl && selectedModel);
+        const addressUnconfirmed = invalidAddress || (normalizedAddress ?? '') !== settings.ttsBaseUrl;
+        test.disabled = testing || addressUnconfirmed || !avatar || !supportsMp3
+            || !voiceConfig(settings, avatar) || !voiceSettingsCurrent(settings);
         if (avatar !== shownAvatar) {
             clearSample();
             status.textContent = '';
@@ -78,11 +89,20 @@ export function bindVoiceSettings(wrap, currentAvatar) {
     }
 
     enabled.addEventListener('change', () => saveVoiceSettings({ voiceEnabled: enabled.checked }));
+    base.addEventListener('input', () => {
+        const settings = getSettings();
+        hasAddressDraft = base.value !== settings.ttsBaseUrl;
+        refresh(settings);
+    });
     base.addEventListener('change', () => {
         const input = base.value.trim();
         const ttsBaseUrl = normalizeTtsBaseUrl(input);
+        hasAddressDraft = Boolean(input && !ttsBaseUrl);
+        if (hasAddressDraft) {
+            refresh();
+            return;
+        }
         saveVoiceSettings({ ttsBaseUrl: ttsBaseUrl ?? '' });
-        if (input && !ttsBaseUrl) status.textContent = 'Проверьте адрес API. Подходит HTTPS или HTTP для localhost и 127.0.0.1.';
     });
     key.addEventListener('change', () => {
         const ttsKey = key.value.trim();
@@ -127,7 +147,7 @@ export function bindVoiceSettings(wrap, currentAvatar) {
     play.addEventListener('click', playSample);
     test.addEventListener('click', async () => {
         const avatar = currentAvatar();
-        if (!avatar || testing) return;
+        if (!avatar || test.disabled) return;
         clearSample();
         testing = true;
         test.disabled = true;

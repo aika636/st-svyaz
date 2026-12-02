@@ -1,4 +1,4 @@
-import { DEFAULT_TTS_URL, normalizeTtsBaseUrl, voiceProfile } from './voice.js';
+import { normalizeTtsBaseUrl, voiceProfile } from './voice.js';
 
 export const LIMITS = Object.freeze({
     historyLength: { min: 4, max: 200 },
@@ -28,11 +28,11 @@ export const DEFAULTS = Object.freeze({
     characterPhotos: true,
     photosPerDay: 5,
     voiceEnabled: false,
-    ttsBaseUrl: DEFAULT_TTS_URL,
+    ttsBaseUrl: '',
     ttsKey: '',
     ttsKeyBaseUrl: '',
     ttsRevision: '',
-    ttsModel: 'fish-audio/s2.1-pro-free:free',
+    ttsModel: '',
     voicePerDay: 20,
     defaultVoice: null,
     voices: Object.freeze({}),
@@ -85,10 +85,10 @@ function timeSetting(value, key) {
 export function mergeSettings(raw) {
     const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     const storedBase = typeof r.ttsBaseUrl === 'string' ? normalizeTtsBaseUrl(r.ttsBaseUrl.trim()) : undefined;
-    const ttsBaseUrl = Object.hasOwn(r, 'ttsBaseUrl') ? storedBase ?? '' : DEFAULTS.ttsBaseUrl;
     // У старой записи ключ можно связать только с явно сохранённым валидным адресом.
     const keyBase = Object.hasOwn(r, 'ttsKeyBaseUrl') ? normalizeTtsBaseUrl(r.ttsKeyBaseUrl) : storedBase;
-    const ttsKey = storedBase && keyBase === storedBase && typeof r.ttsKey === 'string' && !/[\r\n]/.test(r.ttsKey)
+    const ttsKey = keyBase && (keyBase === storedBase || r.ttsBaseUrl === '')
+        && typeof r.ttsKey === 'string' && !/[\r\n]/.test(r.ttsKey)
         ? r.ttsKey.trim() : '';
     const gapMin = numberSetting(r.gapMin, 'gapMin');
     return {
@@ -102,7 +102,7 @@ export function mergeSettings(raw) {
         characterPhotos: bool(r.characterPhotos, DEFAULTS.characterPhotos),
         photosPerDay: numberSetting(r.photosPerDay, 'photosPerDay'),
         voiceEnabled: bool(r.voiceEnabled, DEFAULTS.voiceEnabled),
-        ttsBaseUrl,
+        ttsBaseUrl: storedBase ?? DEFAULTS.ttsBaseUrl,
         ttsKey,
         ttsKeyBaseUrl: ttsKey ? keyBase : '',
         ttsRevision: validTtsRevision(r.ttsRevision) ? r.ttsRevision : DEFAULTS.ttsRevision,

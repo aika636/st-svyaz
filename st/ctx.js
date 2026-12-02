@@ -99,15 +99,22 @@ function signalVoiceRevision(revision) {
 
 function prepareVoicePatch(current, patch) {
     if (!voiceSettingsCurrent(current)) throw new Error('В другой вкладке сохраняются настройки голосовых.');
-    const base = Object.hasOwn(patch, 'ttsBaseUrl') ? normalizeTtsBaseUrl(patch.ttsBaseUrl) : current.ttsBaseUrl;
+    const input = Object.hasOwn(patch, 'ttsBaseUrl') ? patch.ttsBaseUrl : current.ttsBaseUrl;
+    const base = input === '' ? '' : normalizeTtsBaseUrl(input);
+    if (base === undefined) throw new Error('Некорректный адрес API для голосовых.');
     let key = current.ttsKey;
-    if (Object.hasOwn(patch, 'ttsKey')) key = patch.ttsKey;
-    else if (base !== current.ttsBaseUrl) key = '';
+    let keyBase = current.ttsKeyBaseUrl;
+    if (Object.hasOwn(patch, 'ttsKey')) {
+        key = patch.ttsKey;
+        keyBase = base;
+    } else if (base && base !== keyBase) {
+        key = '';
+    }
     const previousTime = Number(current.ttsRevision.split(':')[0]);
     const timestamp = Math.max(Date.now(), previousTime + 1);
     const randomBytes = crypto.getRandomValues(new Uint8Array(16));
     const revisionId = Array.from(randomBytes, byte => byte.toString(16).padStart(2, '0')).join('');
-    return { ttsKey: key, ttsKeyBaseUrl: key ? base : '', ttsRevision: `${timestamp}:${revisionId}` };
+    return { ttsBaseUrl: base, ttsKey: key, ttsKeyBaseUrl: key ? keyBase : '', ttsRevision: `${timestamp}:${revisionId}` };
 }
 
 function activityTime() {

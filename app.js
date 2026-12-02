@@ -12,7 +12,7 @@ import { generateReply, ReplyError } from './st/generate.js';
 import { scheduleMemory } from './st/memory.js';
 import { replyMood, updateMoodForReply, reconcileConversation } from './st/mood.js';
 import { preparePhotos } from './st/photos.js';
-import { completePhoto, isPhotoRunning, photoLimitFor, reservePhoto } from './st/character-photos.js';
+import { completePhoto, currentPhotoPromptStyle, isPhotoRunning, photoLimitFor, reservePhoto } from './st/character-photos.js';
 import { completeVoice, isVoiceRunningHere, listenVoiceChanges, localVoiceRecovery, localVoiceUrl, notifyVoiceChange,
     voiceAvailable, withVoiceJob } from './st/voice.js';
 import { finishReply, isPlayingReply, playReply } from './ui/reply-playback.js';
@@ -259,7 +259,7 @@ async function requestBubbles(conv, character, history, { replyTo, snapshot, sig
     if (signal.aborted) return;
     let reconciliationId;
     const promptOptions = { card, userName, persona, historyWindow, imageMode: settings.imageMode,
-        characterPhotos, characterVoice: voiceAvailable(settings, conv.avatar),
+        characterPhotos,
         summary: settings.memoryEnabled && history.some(view => view.id === summary?.upToId) ? summary : undefined,
         extra: settings.extraPrompt, proactive, now };
 
@@ -267,7 +267,10 @@ async function requestBubbles(conv, character, history, { replyTo, snapshot, sig
         const { hint, reconciliationId: pendingReconciliation } = replyMood(conv);
         reconciliationId = pendingReconciliation;
         refreshVisibleMood(conv);
-        const options = { ...promptOptions, mood: hint };
+        const ctx = getCtx();
+        const options = { ...promptOptions, mood: hint,
+            photoStyle: characterPhotos ? currentPhotoPromptStyle(ctx) : undefined,
+            characterVoice: voiceAvailable(getSettings(ctx), conv.avatar) };
         return {
             messages: buildPrompt(options),
             photoPrompt: inlineImages?.size ? {

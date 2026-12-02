@@ -1,6 +1,5 @@
 import { dayKey } from './time.js';
 
-export const DEFAULT_TTS_URL = 'https://openrouter.ai/api/v1';
 export const VOICE_SPEED = Object.freeze({ min: 0.25, max: 4 });
 const MAX_INPUT_CHARS = 500;
 const MAX_EMOTION_CHARS = 48;

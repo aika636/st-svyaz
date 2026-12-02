@@ -64,7 +64,8 @@
                 </label>
                 <label for="svz_tts_base_url">Адрес API</label>
                 <input class="text_pole" type="url" id="svz_tts_base_url" spellcheck="false"
-                    aria-describedby="svz_tts_url_hint">
+                    placeholder="https://api.example.com/v1" aria-describedby="svz_tts_url_error svz_tts_url_hint">
+                <small id="svz_tts_url_error" role="status" hidden>Введите корректный адрес API.</small>
                 <small id="svz_tts_url_hint">HTTPS или HTTP для localhost и 127.0.0.1.</small>
                 <label for="svz_tts_key">Ключ API</label>
                 <input class="text_pole" type="password" id="svz_tts_key" autocomplete="off"
@@ -73,7 +74,8 @@
                 <small id="svz_tts_key_status" role="status" hidden>Ключ сохранён</small>
                 <button type="button" class="menu_button" id="svz_remove_tts_key" hidden>Удалить ключ</button>
                 <label for="svz_tts_model">Модель</label>
-                <input class="text_pole" type="text" id="svz_tts_model" spellcheck="false" aria-describedby="svz_tts_format_status">
+                <input class="text_pole" type="text" id="svz_tts_model" spellcheck="false"
+                    placeholder="vendor/model-name" aria-describedby="svz_tts_format_status">
                 <small id="svz_tts_format_status" role="status" hidden></small>
                 <label for="svz_voice_per_day">Синтезов в сутки</label>
                 <input class="text_pole" type="number" id="svz_voice_per_day" inputmode="numeric">
@@ -81,10 +83,12 @@
                 <input class="text_pole" type="text" id="svz_default_voice" spellcheck="false" aria-describedby="svz_voice_id_hint">
                 <label for="svz_character_voice">ID голоса текущего персонажа</label>
                 <input class="text_pole" type="text" id="svz_character_voice" spellcheck="false" aria-describedby="svz_voice_id_hint">
-                <small id="svz_voice_id_hint">Возьмите ID в каталоге выбранной модели. Для Fish это ID из библиотеки fish.audio.</small>
+                <small id="svz_voice_id_hint">Возьмите ID в каталоге выбранной модели.</small>
                 <label for="svz_voice_speed">Скорость голоса персонажа</label>
                 <input class="text_pole" type="number" id="svz_voice_speed" inputmode="decimal" step="any" placeholder="По умолчанию">
-                <button type="button" class="menu_button" id="svz_test_voice" aria-describedby="svz_test_voice_status">Проверить голос</button>
+                <button type="button" class="menu_button" id="svz_test_voice" disabled
+                    aria-describedby="svz_tts_setup_hint svz_test_voice_status">Проверить голос</button>
+                <small id="svz_tts_setup_hint">Укажите адрес API и модель</small>
                 <button type="button" class="menu_button" id="svz_play_voice_test" hidden>Воспроизвести пробу</button>
                 <small id="svz_test_voice_status" role="status"></small>
             </fieldset>
