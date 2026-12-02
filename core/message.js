@@ -61,6 +61,7 @@ export function toView(m, id, origin) {
     if (!m || typeof m !== 'object' || m.is_system) return null;
     const replyTo = m.extra?.svyazReplyTo;
     const caption = m.extra?.svyazCaption;
+    const proactive = !m.is_user && m.extra?.svyazProactive;
     const photo = displayedPhoto(m, origin);
     const fileNames = fileNamesOf(m);
     return {
@@ -73,6 +74,7 @@ export function toView(m, id, origin) {
         ...((typeof replyTo === 'string' || Number.isInteger(replyTo)) && { replyTo }),
         ...(typeof caption === 'string' && caption.trim() && { caption: caption.trim() }),
         ...(photo && { photo: { prompt: photo.prompt, state: photo.state } }),
+        ...(proactive && { proactive }),
         ...(fileNames.length && { fileNames }),
     };
 }

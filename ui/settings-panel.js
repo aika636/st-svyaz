@@ -1,5 +1,5 @@
-import { LIMITS } from '../core/settings.js';
-import { getCtx, getEventTypes, getSettings, patchSettings, fail } from '../st/ctx.js';
+import { LIMITS, validAvatar } from '../core/settings.js';
+import { getCtx, getEventTypes, getSettings, patchSettings, onSettingsChanged, fail } from '../st/ctx.js';
 import { getReplyProfiles } from '../st/generate.js';
 
 const CURRENT_CONNECTION = 'Текущее подключение таверны';
@@ -10,6 +10,96 @@ const NUMBER_FIELDS = {
     photosPerDay: 'svz_photos_per_day',
     replyWait: 'svz_reply_wait',
 };
+const PROACTIVE_NUMBERS = {
+    gapMin: 'svz_gap_min',
+    gapMax: 'svz_gap_max',
+    silenceHours: 'svz_silence_hours',
+    proactivePerDay: 'svz_proactive_per_day',
+    maxUnanswered: 'svz_max_unanswered',
+};
+
+function currentAvatar() {
+    const ctx = getCtx();
+    const avatar = ctx.characters?.[ctx.characterId]?.avatar;
+    return !ctx.groupId && validAvatar(avatar) ? avatar : null;
+}
+
+function bindNotifications(control, status) {
+    function refresh(settings = getSettings()) {
+        const permission = globalThis.Notification?.permission;
+        const enabled = permission === 'granted' && settings.notifications;
+        control.disabled = !permission || permission === 'denied';
+        control.textContent = enabled ? 'Выключить уведомления' : 'Включить уведомления';
+        if (!permission) status.textContent = 'Уведомления недоступны в этом браузере.';
+        else if (permission === 'denied') status.textContent = 'Разрешение заблокировано в настройках браузера.';
+        else if (permission === 'granted') status.textContent = enabled ? 'Разрешены и включены.' : 'Разрешены браузером.';
+        else status.textContent = 'Браузер ещё не запрашивал разрешение.';
+    }
+
+    control.addEventListener('click', async () => {
+        const notification = globalThis.Notification;
+        if (!notification || notification.permission === 'denied') return;
+        if (notification.permission === 'granted') {
+            patchSettings({ notifications: !getSettings().notifications });
+            return;
+        }
+        try {
+            const permission = await notification.requestPermission();
+            patchSettings({ notifications: permission === 'granted' });
+        } catch {
+            status.textContent = 'Браузер не смог запросить разрешение.';
+        }
+    });
+    onSettingsChanged(refresh);
+    refresh();
+}
+
+function bindProactive(wrap) {
+    const enabled = wrap.querySelector('#svz_proactive_enabled');
+    const current = wrap.querySelector('#svz_proactive_current');
+    const catchUp = wrap.querySelector('#svz_catch_up');
+    const from = wrap.querySelector('#svz_active_from');
+    const to = wrap.querySelector('#svz_active_to');
+    const numbers = Object.entries(PROACTIVE_NUMBERS).map(([key, id]) => [key, wrap.querySelector(`#${id}`)]);
+
+    function refresh(settings = getSettings()) {
+        const avatar = currentAvatar();
+        enabled.checked = settings.proactiveEnabled;
+        current.disabled = !avatar;
+        current.checked = settings.proactiveChars.includes(avatar);
+        catchUp.checked = settings.catchUp;
+        from.value = settings.activeFrom;
+        to.value = settings.activeTo;
+        for (const [key, input] of numbers) {
+            input.min = key === 'gapMax' ? settings.gapMin : LIMITS[key].min;
+            input.max = LIMITS[key].max;
+            if (document.activeElement !== input) input.value = settings[key];
+        }
+    }
+    enabled.addEventListener('change', () => patchSettings({ proactiveEnabled: enabled.checked }));
+    current.addEventListener('change', () => {
+        const avatar = currentAvatar();
+        if (!avatar) return;
+        const selected = new Set(getSettings().proactiveChars);
+        if (current.checked) selected.add(avatar);
+        else selected.delete(avatar);
+        patchSettings({ proactiveChars: [...selected] });
+    });
+    catchUp.addEventListener('change', () => patchSettings({ catchUp: catchUp.checked }));
+    from.addEventListener('change', () => patchSettings({ activeFrom: from.value }));
+    to.addEventListener('change', () => patchSettings({ activeTo: to.value }));
+    for (const [key, input] of numbers) {
+        input.addEventListener('change', () => {
+            input.value = patchSettings({ [key]: input.valueAsNumber })[key];
+        });
+    }
+    const ctx = getCtx();
+    const chatChanged = getEventTypes(ctx).CHAT_CHANGED;
+    if (chatChanged) ctx.eventSource?.on(chatChanged, () => refresh());
+    onSettingsChanged(refresh);
+    bindNotifications(wrap.querySelector('#svz_notifications'), wrap.querySelector('#svz_notification_status'));
+    refresh();
+}
 
 function bindProfileSelect(select) {
     function refresh() {
@@ -27,6 +117,9 @@ function bindProfileSelect(select) {
 
     refresh();
     select.addEventListener('change', () => patchSettings({ profileId: select.value }));
+    onSettingsChanged(settings => {
+        if (select.value !== settings.profileId) refresh();
+    });
     const ctx = getCtx();
     const events = getEventTypes(ctx);
     for (const event of [events.CONNECTION_PROFILE_CREATED, events.CONNECTION_PROFILE_UPDATED, events.CONNECTION_PROFILE_DELETED]) {
@@ -34,7 +127,7 @@ function bindProfileSelect(select) {
     }
 }
 
-export async function mountSettingsPanel(onOpen, onDisable, onResetMemory) {
+export async function mountSettingsPanel(onOpen, onResetMemory) {
     const host = document.getElementById('extensions_settings');
     if (!host || host.querySelector('.svz-settings')) return;
     try {
@@ -46,9 +139,8 @@ export async function mountSettingsPanel(onOpen, onDisable, onResetMemory) {
         const ent = wrap.querySelector('#svz_enter_sends');
         en.checked = s.enabled;
         ent.checked = s.enterSends;
-        en.addEventListener('change', () => {
-            if (!patchSettings({ enabled: en.checked }).enabled) onDisable?.();
-        });
+        en.addEventListener('change', () => patchSettings({ enabled: en.checked }));
+        onSettingsChanged(settings => { en.checked = settings.enabled; });
         ent.addEventListener('change', () => patchSettings({ enterSends: ent.checked }));
         const memory = wrap.querySelector('#svz_memory_enabled');
         memory.checked = s.memoryEnabled;
@@ -56,10 +148,12 @@ export async function mountSettingsPanel(onOpen, onDisable, onResetMemory) {
         const imageMode = wrap.querySelector('#svz_image_mode');
         imageMode.value = s.imageMode;
         imageMode.addEventListener('change', () => patchSettings({ imageMode: imageMode.value }));
+        onSettingsChanged(settings => { imageMode.value = settings.imageMode; });
         const characterPhotos = wrap.querySelector('#svz_character_photos');
         characterPhotos.checked = s.characterPhotos;
         characterPhotos.addEventListener('change', () => patchSettings({ characterPhotos: characterPhotos.checked }));
         bindProfileSelect(wrap.querySelector('#svz_profile_id'));
+        bindProactive(wrap);
         for (const [key, id] of Object.entries(NUMBER_FIELDS)) {
             const input = wrap.querySelector(`#${id}`);
             input.min = LIMITS[key].min;

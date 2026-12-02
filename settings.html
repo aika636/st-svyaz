@@ -43,6 +43,36 @@
             <input class="text_pole" type="number" id="svz_reply_wait" inputmode="numeric">
             <label for="svz_extra_prompt">Свои указания персонажу</label>
             <textarea class="text_pole" id="svz_extra_prompt" rows="3"></textarea>
+            <fieldset class="svz-proactive-settings">
+                <legend>Персонаж пишет первым</legend>
+                <label class="checkbox_label">
+                    <input type="checkbox" id="svz_proactive_enabled">
+                    <span>Разрешить персонажам писать первыми</span>
+                </label>
+                <label class="checkbox_label">
+                    <input type="checkbox" id="svz_proactive_current">
+                    <span>Для текущего персонажа</span>
+                </label>
+                <small>Каждый ответ требует запроса к модели и может состоять из нескольких сообщений.</small>
+                <div class="svz-proactive-fields">
+                    <label>Активность с <input class="text_pole" type="time" id="svz_active_from"></label>
+                    <label>Активность до <input class="text_pole" type="time" id="svz_active_to"></label>
+                    <label>Интервал от (мин) <input class="text_pole" type="number" id="svz_gap_min" inputmode="numeric"></label>
+                    <label>Интервал до (мин) <input class="text_pole" type="number" id="svz_gap_max" inputmode="numeric"></label>
+                </div>
+                <label for="svz_silence_hours">«Давно молчишь» через (ч)</label>
+                <input class="text_pole" type="number" id="svz_silence_hours" inputmode="numeric">
+                <label for="svz_proactive_per_day">Запросов к модели в сутки на персонажа</label>
+                <input class="text_pole" type="number" id="svz_proactive_per_day" inputmode="numeric">
+                <label for="svz_max_unanswered">Сообщений подряд без ответа</label>
+                <input class="text_pole" type="number" id="svz_max_unanswered" inputmode="numeric">
+                <label class="checkbox_label">
+                    <input type="checkbox" id="svz_catch_up">
+                    <span>Показывать пропущенные сообщения</span>
+                </label>
+                <button type="button" class="menu_button" id="svz_notifications" aria-describedby="svz_notification_status">Включить уведомления</button>
+                <div><small id="svz_notification_status" role="status"></small></div>
+            </fieldset>
             <div class="menu_button menu_button_icon" id="svz_open">
                 <i class="fa-solid fa-comments"></i>
                 <span>Открыть переписку</span>

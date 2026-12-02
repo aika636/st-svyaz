@@ -1,6 +1,8 @@
 const PAUSE_AFTER_BUBBLE_MS = 120;
 const playing = new WeakMap();
 
+export const isPlayingReply = screen => playing.has(screen);
+
 function waitUntil(time, signal) {
     if (signal.aborted || time <= Date.now()) return Promise.resolve();
     return new Promise(resolve => {
@@ -34,7 +36,9 @@ export async function playReply(screen, views, { readIds, typingAt, getView = id
     if (!bubbles.length) return;
     const interrupt = new AbortController();
     const signal = AbortSignal.any([screen.signal, interrupt.signal]);
-    playing.set(screen, { bubbles, interrupt, getView });
+    const reply = { bubbles, interrupt, getView };
+    playing.set(screen, reply);
+    screen.setReplyPlaying?.(true);
     let nextTypingAt = typingAt;
     try {
         for (const view of bubbles) {
@@ -51,7 +55,12 @@ export async function playReply(screen, views, { readIds, typingAt, getView = id
             nextTypingAt = Date.now() + PAUSE_AFTER_BUBBLE_MS;
         }
     } finally {
-        playing.delete(screen);
-        if (!screen.signal.aborted) screen.setTyping(false);
+        if (playing.get(screen) === reply) {
+            playing.delete(screen);
+            if (!screen.signal.aborted) {
+                screen.setTyping(false);
+                screen.setReplyPlaying?.(false);
+            }
+        }
     }
 }

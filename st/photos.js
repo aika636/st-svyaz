@@ -144,7 +144,7 @@ async function inlinePhotos(photos, replyTo, signal) {
     return images;
 }
 
-async function captionPhotos(photos, signal, mayCaption) {
+async function captionPhotos(photos, signal, mayCaption, { beforeCaption, onRequestStart }) {
     const captions = new Map();
     const settings = getCtx().extensionSettings;
     if (settings?.caption?.source !== 'multimodal' || settings.disabledExtensions?.includes('caption')) return captions;
@@ -164,7 +164,9 @@ async function captionPhotos(photos, signal, mayCaption) {
             for (const url of view.images) {
                 if (!mayCaption()) return captions;
                 const jpeg = await loadJpeg(url, signal);
+                if (beforeCaption && !await beforeCaption()) return captions;
                 if (!mayCaption()) return captions;
+                onRequestStart?.();
                 const description = (await captionImage(jpeg, prompt)).trim();
                 if (!description) throw new Error('пустая подпись');
                 descriptions.push(description);
@@ -179,7 +181,7 @@ async function captionPhotos(photos, signal, mayCaption) {
     return captions;
 }
 
-export async function preparePhotos(views, { imageMode, profileId }, signal, replyTo) {
+export async function preparePhotos(views, { imageMode, profileId }, signal, replyTo, captionRequest = {}) {
     if (profileId) getReplyProfile(getCtx(), profileId);
     if (imageMode === 'off') return {};
     const photos = views.filter(view => view.isUser && view.images.length);
@@ -197,5 +199,5 @@ export async function preparePhotos(views, { imageMode, profileId }, signal, rep
         return extensions?.caption?.source === 'multimodal' && !extensions.disabledExtensions?.includes('caption');
     }
     if (!mayCaption()) return {};
-    return { captions: await captionPhotos(photos, signal, mayCaption) };
+    return { captions: await captionPhotos(photos, signal, mayCaption, captionRequest) };
 }

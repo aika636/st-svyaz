@@ -31,6 +31,17 @@
         .svz-preview-controls { display: grid; gap: 4px; padding: 0 0 8px; }
         .svz-preview-controls label { display: flex; align-items: center; gap: 6px; min-height: 44px; }
         .svz-preview select, .svz-preview button { min-height: 44px; font: inherit; }
+        .svz-preview-toast {
+            position: fixed;
+            inset: auto 12px 12px;
+            max-width: 300px;
+            margin-inline: auto;
+            padding: 12px 16px;
+            border-radius: 6px;
+            background: #24566a;
+            color: white;
+            font: 14px/1.4 system-ui, sans-serif;
+        }
     </style>
     <script type="module" src="./preview.js"></script>
 </head>
@@ -51,6 +62,7 @@
             <button id="svz-preview-emoji" type="button">Открыть или закрыть эмодзи</button>
             <button id="svz-preview-attach" type="button">Вложение</button>
             <button id="svz-preview-incoming" type="button">Добавить входящее</button>
+            <button id="svz-preview-proactive" type="button">Фоновое сообщение</button>
             <button id="svz-preview-reply" type="button">Ответ персонажа</button>
             <button id="svz-preview-retry" type="button">Ошибка ответа</button>
             <button id="svz-preview-reopen" type="button" hidden>Открыть переписку</button>

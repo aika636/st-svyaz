@@ -1,4 +1,4 @@
-import { formatTime, dayLabel, dayKey } from '../core/time.js';
+import { formatTime, dayLabel, dayKey, ONLINE_AFTER_MESSAGE_MS, presenceStatus } from '../core/time.js';
 import { EMOJI } from '../core/emoji.js';
 import { messageSeries } from '../core/series.js';
 import { colorScheme } from '../core/color.js';
@@ -54,7 +54,7 @@ function goBack() {
     try { history.back(); } catch { onBack(); }
 }
 
-// opts: { name, avatarUrl, views, enterSends, status, onSend(draft, api), onRetry(id, api), onRetryOutgoing(id, api), onRetryPhoto(id, api), onClose() }
+// opts: { name, avatarUrl, views, enterSends, onSend(draft, api), onRetry(id, api), onRetryOutgoing(id, api), onRetryPhoto(id, api), onClose() }
 // draft: { text, file }. Возвращает api экрана; повторный вызов закрывает предыдущий экран.
 export function openScreen(opts) {
     current?.close(true);
@@ -66,7 +66,7 @@ export function openScreen(opts) {
     if (opts.avatarUrl) avatar.src = opts.avatarUrl;
     const title = el('div', 'svz-title');
     const nameEl = el('div', 'svz-name'); nameEl.textContent = opts.name;
-    const statusEl = el('div', 'svz-status'); statusEl.textContent = opts.status ?? 'в сети';
+    const statusEl = el('div', 'svz-status');
     title.append(nameEl, statusEl);
     header.append(back, avatar, title);
 
@@ -126,6 +126,23 @@ export function openScreen(opts) {
     let closed = false;
     let followsEnd = true;
     let previousScroll;
+    let presenceTimer;
+    let replyPlaying = false;
+
+    function updatePresence() {
+        clearTimeout(presenceTimer);
+        const now = Date.now();
+        const lastCharAt = displayed.reduce((latest, { view }) =>
+            !view.isUser && view.ts != null ? Math.max(latest ?? view.ts, view.ts) : latest, null);
+        const playing = replyPlaying || !typing.hidden;
+        const status = presenceStatus(lastCharAt, { now, playing });
+        statusEl.textContent = status;
+        statusEl.hidden = !status;
+        if (playing || lastCharAt == null) return;
+        const midnight = new Date(now).setHours(24, 0, 0, 0);
+        const offlineAt = lastCharAt + ONLINE_AFTER_MESSAGE_MS;
+        presenceTimer = setTimeout(updatePresence, Math.min(offlineAt > now ? offlineAt : midnight, midnight) - now);
+    }
 
     function measureScroll() {
         return { top: feed.scrollTop, contentHeight: feed.scrollHeight, height: feed.clientHeight };
@@ -269,7 +286,10 @@ export function openScreen(opts) {
         displayed.push(row);
         appendRow(row);
         setState(view.id, state);
-        if (root.isConnected) keepFeedPosition();
+        if (root.isConnected) {
+            keepFeedPosition();
+            if (!view.isUser) updatePresence();
+        }
         return row.element;
     }
 
@@ -303,6 +323,7 @@ export function openScreen(opts) {
         placeRetry();
         if (!followsEnd) feed.scrollTop = scrollTop;
         keepFeedPosition();
+        updatePresence();
     }
 
     function setState(id, state) {
@@ -335,10 +356,14 @@ export function openScreen(opts) {
         if (read) read.hidden = !on;
     }
 
-    const setStatus = t => { statusEl.textContent = t; };
+    function setReplyPlaying(playing) {
+        replyPlaying = playing;
+        updatePresence();
+    }
     const setTyping = (on, label = 'печатает…') => {
         typingText.textContent = label;
         typing.hidden = !on;
+        updatePresence();
         keepFeedPosition();
     };
 
@@ -426,6 +451,7 @@ export function openScreen(opts) {
         if (closed) return;
         closed = true;
         lifetime.abort();
+        clearTimeout(presenceTimer);
         feedResize.disconnect();
         window.removeEventListener('popstate', destroy);
         document.removeEventListener('keydown', onKey, true);
@@ -446,11 +472,13 @@ export function openScreen(opts) {
 
     const hasMessage = id => byId.has(String(id));
     const api = {
-        el: root, addMessage, hasMessage, syncMessages, setState, setRead, setStatus, setTyping, setRetry,
+        el: root, addMessage, hasMessage, syncMessages, setState, setRead, setReplyPlaying, setTyping, setRetry,
         scrollToEnd, close, signal: lifetime.signal, isOpen: () => !closed,
     };
     current = api;
     for (const view of opts.views ?? []) addMessage(view, view.state);
+    updatePresence();
+    document.addEventListener('visibilitychange', updatePresence, { signal: lifetime.signal });
     document.body.append(root);
     root.dataset.svzScheme = screenScheme(root);
     document.documentElement.classList.add('svz-lock');

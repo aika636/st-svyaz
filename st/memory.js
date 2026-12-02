@@ -1,6 +1,7 @@
 import { buildSummaryPrompt, pendingForSummary, summaryText } from '../core/memory.js';
 import { getSettings, warn } from './ctx.js';
 import { generateReply } from './generate.js';
+import { withReplyLock } from './browser-lock.js';
 
 const SUMMARY_MAX_TOKENS = 500;
 const updates = new Map();
@@ -39,7 +40,7 @@ export async function scheduleMemory(conv, names) {
             const update = job.next;
             job.next = null;
             try {
-                await updateMemory(updating, update);
+                await withReplyLock(updating.avatar, () => updateMemory(updating, update));
             } catch {
                 warn('не удалось обновить память переписки');
             }

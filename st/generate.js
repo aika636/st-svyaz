@@ -40,11 +40,14 @@ export function getReplyProfile(ctx, profileId, service = profileService(ctx)) {
     return profile;
 }
 
-async function requestProfile(ctx, profileId, messages, maxTokens, { signal, photoPrompt }) {
+async function requestProfile(profileId, messages, maxTokens, { signal, photoPrompt, beforeRequest, onRequestStart }) {
+    if (beforeRequest && !await beforeRequest()) return CANCELLED;
+    const ctx = getCtx();
     if (signal?.aborted || !getSettings(ctx).enabled) return CANCELLED;
     const service = profileService(ctx);
     const profile = getReplyProfile(ctx, profileId, service);
     if (photoPrompt?.allowsImages(ctx, profile)) messages = photoPrompt.messages;
+    onRequestStart?.();
     const response = await service.sendRequest(profileId, messages, maxTokens, {
         includePreset: false, ...(signal && { signal }),
     });
@@ -127,7 +130,9 @@ function prepareRawPrompt(ctx, prompt, { api, prepared, charName, userName, phot
     };
 }
 
-async function sendRaw(messages, maxTokens, { charName, userName, conversation, signal, quiet, photoPrompt }, prepared) {
+async function sendRaw(messages, maxTokens, { charName, userName, conversation, signal, quiet, photoPrompt,
+    beforeRequest, onRequestStart }, prepared) {
+    if (beforeRequest && !await beforeRequest()) return CANCELLED;
     const ctx = getCtx();
     const settings = getSettings(ctx);
     if (signal?.aborted || !settings.enabled || (quiet && !settings.memoryEnabled)) return CANCELLED;
@@ -147,6 +152,7 @@ async function sendRaw(messages, maxTokens, { charName, userName, conversation, 
     });
     const unbind = prepareRawPrompt(ctx, prompt, { api, prepared, charName, userName, photoPrompt });
     try {
+        onRequestStart?.();
         const data = await ctx.generateRawData({ prompt, api, responseLength: maxTokens, instructOverride: true });
         return data == null ? '' : ctx.extractMessageFromData(data, api);
     } finally {
@@ -182,14 +188,14 @@ async function requestQuietChat(messages, maxTokens, { charName, userName, conve
 }
 
 export async function generateReply(messages, { profileId, maxTokens, charName, userName, conversation,
-    signal, quiet = false, photoPrompt }) {
+    signal, quiet = false, photoPrompt, beforeRequest, onRequestStart }) {
     let text;
     try {
         const ctx = getCtx();
-        const options = { charName, userName, conversation, signal, quiet, photoPrompt };
+        const options = { charName, userName, conversation, signal, quiet, photoPrompt, beforeRequest, onRequestStart };
         if (quiet && !getSettings(ctx).memoryEnabled) return null;
         if (conversation && isOpenInTavern(conversation, ctx)) throw new ReplyError('файл открыт в обычном чате SillyTavern');
-        if (profileId) text = await requestProfile(ctx, profileId, messages, maxTokens, options);
+        if (profileId) text = await requestProfile(profileId, messages, maxTokens, options);
         else if (quiet && ctx.mainApi === 'openai') text = await requestQuietChat(messages, maxTokens, options);
         else text = await requestRaw(messages, maxTokens, options);
     } catch (error) {

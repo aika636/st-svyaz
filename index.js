@@ -1,7 +1,9 @@
-import { getCtx, getEventTypes, getSettings, log, warn, fail } from './st/ctx.js';
+import { getCtx, getEventTypes, getSettings, onSettingsChanged, syncSettingsBetweenTabs, log, warn, fail } from './st/ctx.js';
 import { cancelPendingReplies, openForCurrentCharacter, resetCurrentMemory } from './app.js';
 import { mountSettingsPanel } from './ui/settings-panel.js';
-import { protectActiveChat } from './st/chat-guard.js';
+import { protectActiveChat, stopWatchingActiveChat } from './st/chat-guard.js';
+import { pokeCurrentCharacter, startProactive } from './st/proactive.js';
+import { initAccount } from './st/account.js';
 
 const WAND_ID = 'svz_wand_item';
 let ready = false;
@@ -30,23 +32,36 @@ function addSlash() {
             callback: async () => { await openForCurrentCharacter(); return ''; },
             helpString: 'Открыть переписку «Связь» с текущим персонажем.',
         }));
+        ctx.SlashCommandParser.addCommandObject(ctx.SlashCommand.fromProps({
+            name: 'svyaz-poke',
+            callback: async () => { await pokeCurrentCharacter(); return ''; },
+            helpString: 'Попросить текущего персонажа написать первым. Суточный лимит действует.',
+        }));
     } catch (e) {
         warn('слэш-команда /svyaz не зарегистрирована', e);
     }
 }
 
-function init() {
+async function init() {
     if (ready) return;
     ready = true;
     try {
         const ctx = getCtx();
+        await initAccount(ctx);
         const chatChanged = getEventTypes(ctx).CHAT_CHANGED;
         if (chatChanged) ctx.eventSource?.on(chatChanged, protectActiveChat);
         protectActiveChat();
+        window.addEventListener('pagehide', stopWatchingActiveChat);
+        window.addEventListener('pageshow', protectActiveChat);
         getSettings();
         addWandItem();
         addSlash();
-        mountSettingsPanel(openForCurrentCharacter, cancelPendingReplies, resetCurrentMemory);
+        onSettingsChanged(settings => {
+            if (!settings.enabled) cancelPendingReplies();
+        });
+        syncSettingsBetweenTabs();
+        startProactive();
+        mountSettingsPanel(openForCurrentCharacter, resetCurrentMemory);
         log('готово');
     } catch (e) {
         fail('ошибка инициализации', e);

@@ -2,6 +2,8 @@ import { createMessage, messageId, sameMessageView } from './core/message.js';
 import { buildPrompt, recentHistory } from './core/prompt.js';
 import { lastUnreadOutgoing, readUpTo } from './core/read.js';
 import { parseReplyParts, replySchedule } from './core/reply.js';
+import { validAvatar } from './core/settings.js';
+import { hasBrowserActivity, withBrowserActivity, withOutgoingActivity, withReplyLock } from './st/browser-lock.js';
 import { newMessageId, openConversation, uploadImage } from './st/chatstore.js';
 import { SVYAZ_CHAT_WARNING } from './st/chat-guard.js';
 import { activeSvyazChat, isOpenInTavern, getCtx, getSettings, toast, fail, log } from './st/ctx.js';
@@ -9,7 +11,7 @@ import { generateReply, ReplyError } from './st/generate.js';
 import { scheduleMemory } from './st/memory.js';
 import { preparePhotos } from './st/photos.js';
 import { completePhoto, isPhotoRunning, photoLimitFor, reservePhoto } from './st/character-photos.js';
-import { finishReply, playReply } from './ui/reply-playback.js';
+import { finishReply, isPlayingReply, playReply } from './ui/reply-playback.js';
 import { openScreen, getOpenScreen } from './ui/screen.js';
 
 const replyQueues = new Map();
@@ -20,6 +22,14 @@ let visibleConversation;
 function screenFor(conv) {
     if (visibleConversation?.key === conv.key) return visibleConversation.screen;
 }
+
+export const isReplyBusy = conv => replyQueues.has(conv.key) || isPlayingReply(screenFor(conv));
+export const isConversationVisible = conv => Boolean(screenFor(conv));
+export const isAvatarVisible = avatar => visibleConversation?.avatar === avatar;
+const screenActivity = ({ avatar, file }) => `svyaz-screen:${JSON.stringify([avatar, file])}`;
+export const isConversationOpenInTabs = conv => hasBrowserActivity(screenActivity(conv));
+export const avatarThumbnail = avatar => validAvatar(avatar)
+    ? `/thumbnail?type=avatar&file=${encodeURIComponent(avatar)}` : '';
 
 function replyIdentity(ctx, character, { userName, persona }) {
     const selected = ctx.characters?.find(ch => ch?.avatar === character.avatar) ?? character;
@@ -93,9 +103,9 @@ async function runPhoto(conv, message, releasePhoto) {
     }
 }
 
-async function saveReplyWithPhoto(conv, messages, target, signal) {
+async function saveReplyWithPhoto(conv, messages, target, signal, save = saveReply) {
     const photo = messages.find(message => message.extra.svyazPhoto);
-    if (!photo) return saveReply(conv, messages, target);
+    if (!photo) return save(conv, messages, target);
     const photoId = messageId(photo);
     const releasePhoto = await reservePhoto(photoId);
     let photoStarted = false;
@@ -103,11 +113,12 @@ async function saveReplyWithPhoto(conv, messages, target, signal) {
         if (signal.aborted) return;
         const batch = releasePhoto ? messages : messages.filter(message => message !== photo);
         if (!batch.length) throw new ReplyError('пустой ответ');
-        const saved = await saveReply(conv, batch, target);
+        const saved = await save(conv, batch, target);
         if (releasePhoto && saved?.views.some(view => view.id === photoId && view.photo?.state === 'pending')) {
             const retained = conv.retain();
             photoStarted = true;
-            void runPhoto(retained, photo, releasePhoto).catch(() => log('не удалось обновить состояние фото'));
+            const writtenPhoto = saved.messages?.find(message => messageId(message) === photoId) ?? photo;
+            void runPhoto(retained, writtenPhoto, releasePhoto).catch(() => log('не удалось обновить состояние фото'));
         }
         return saved;
     } finally {
@@ -133,16 +144,13 @@ async function retryPhoto(conv, id) {
     }
 }
 
-async function replyOnce(job, history, target) {
-    const { conv, character } = job;
-    const { replyTo, snapshot } = target;
-    const settings = { ...getSettings() };
+async function requestBubbles(conv, character, history, { replyTo, snapshot, signal, proactive, now, maxBubbles,
+    beforeRequest, beforeCaption, onRequestStart, settings = getSettings() }) {
     const { card, userName, persona } = replyIdentity(getCtx(), character, snapshot);
     const names = { userName, charName: card.name };
-    job.request = new AbortController();
-    const { signal } = job.request;
     let historyWindow = recentHistory(history, settings.historyLength, replyTo);
-    const { inlineImages, allowsImages, captions } = await preparePhotos(historyWindow, settings, signal, replyTo);
+    const preparedPhotos = await preparePhotos(historyWindow, settings, signal, replyTo, { beforeCaption, onRequestStart });
+    const { inlineImages, allowsImages, captions } = preparedPhotos;
     if (signal.aborted) return;
     if (captions?.size) {
         void conv.saveCaptions(captions).catch(() => log('не удалось сохранить подписи фото'));
@@ -154,7 +162,7 @@ async function replyOnce(job, history, target) {
     const promptOptions = { card, userName, persona, historyWindow, imageMode: settings.imageMode,
         characterPhotos,
         summary: settings.memoryEnabled && history.some(view => view.id === summary?.upToId) ? summary : undefined,
-        extra: settings.extraPrompt };
+        extra: settings.extraPrompt, proactive, now };
     const prompt = buildPrompt(promptOptions);
     const photoPrompt = inlineImages?.size ? {
         messages: buildPrompt({ ...promptOptions, inlineImages }),
@@ -162,16 +170,29 @@ async function replyOnce(job, history, target) {
     } : undefined;
     const text = await generateReply(prompt, {
         ...names, profileId: settings.profileId, maxTokens: settings.maxTokens, conversation: conv,
-        signal, photoPrompt,
+        signal, photoPrompt, beforeRequest, onRequestStart,
     });
     if (text == null || signal.aborted) return;
     const allowPhoto = Boolean(await photoLimitFor(conv));
     if (signal.aborted) return;
-    const bubbles = parseReplyParts(text, { ...names, allowPhoto });
+    const options = { ...names, maxBubbles, allowPhoto };
+    let bubbles = parseReplyParts(text, options);
+    if (maxBubbles && bubbles.length > maxBubbles) bubbles = parseReplyParts(text, { ...options, allowPhoto: false });
     if (!bubbles.length) throw new ReplyError('пустой ответ');
+    return { bubbles, names };
+}
+
+async function replyOnce(job, history, target) {
+    const { conv, character } = job;
+    const { replyTo, snapshot } = target;
+    job.request = new AbortController();
+    const { signal } = job.request;
+    const reply = await requestBubbles(conv, character, history, { replyTo, snapshot, signal });
+    if (!reply) return;
+    const { bubbles, names } = reply;
     const { typingAt, sendDates } = replySchedule(bubbles);
     const messages = bubbles.map(({ text, photo }, index) => createMessage({
-        id: newMessageId(), isUser: false, name: card.name, text, photo, now: sendDates[index], replyTo,
+        id: newMessageId(), isUser: false, name: names.charName, text, photo, now: sendDates[index], replyTo,
     }));
     const outgoingBeforeSave = visibleConversation?.lastOutgoing;
     const saved = await saveReplyWithPhoto(conv, messages, target, signal);
@@ -193,11 +214,15 @@ async function replyOnce(job, history, target) {
         showSaved(screen, saved);
         return;
     }
-    const bubbleIds = new Set(messages.map(messageId));
+    await playSavedReply(conv, screen, saved, new Set(messages.map(messageId)), typingAt);
+}
+
+async function playSavedReply(conv, screen, saved, bubbleIds, typingAt, playbackDates = []) {
     const showing = visibleConversation;
     showing.hiddenReplyIds = bubbleIds;
     const readIds = showSaved(screen, saved);
-    const bubblesToShow = saved.views.filter(view => bubbleIds.has(view.id));
+    const bubblesToShow = saved.views.filter(view => bubbleIds.has(view.id))
+        .map((view, index) => playbackDates.length ? { ...view, ts: playbackDates[index] } : view);
     try {
         await playReply(screen, bubblesToShow, {
             readIds, typingAt,
@@ -206,6 +231,36 @@ async function replyOnce(job, history, target) {
     } finally {
         showing.hiddenReplyIds = undefined;
     }
+}
+
+export async function generateProactive(conv, character, { reason, at, limit, snapshot, settings, signal,
+    beforeRequest, beforeCaption, onRequestStart, save }) {
+    const history = confirmedHistory(conv);
+    const reply = await requestBubbles(conv, character, history, {
+        snapshot, settings, signal, proactive: reason, now: at, maxBubbles: limit, beforeRequest, beforeCaption, onRequestStart,
+    });
+    if (!reply) return;
+    const { bubbles, names } = reply;
+    const messages = bubbles.map(({ text, photo }) => {
+        const message = createMessage({ id: newMessageId(), name: names.charName, text, photo, now: at });
+        message.extra.svyazProactive = reason;
+        return message;
+    });
+    const saved = await saveReplyWithPhoto(conv, messages, null, signal, save);
+    if (saved) void scheduleMemory(conv, names);
+    return saved;
+}
+
+export async function showProactiveReply(conv, ids, views = conv.views()) {
+    const screen = screenFor(conv);
+    if (!screen) return;
+    const bubbles = views.filter(view => ids.has(view.id) && !screen.hasMessage(view.id));
+    if (isReplyBusy(conv) || !bubbles.length) {
+        showSaved(screen, { views });
+        return;
+    }
+    const { typingAt, sendDates } = replySchedule(bubbles);
+    await playSavedReply(conv, screen, { views }, new Set(bubbles.map(view => view.id)), typingAt, sendDates);
 }
 
 function scheduleReply(job) {
@@ -257,6 +312,29 @@ async function runReply(job) {
     let outgoingCount;
     let target;
     try {
+        await withReplyLock(conv.avatar, runLockedReply);
+    } catch (error) {
+        if (job.outgoing === checkingOutgoing && job.outgoing.size === outgoingCount) job.dueAt = null;
+        if (!getSettings().enabled || job.request?.signal.aborted) return;
+        const screen = screenFor(conv);
+        screen?.setTyping(false);
+        if (job.dueAt == null) {
+            screen?.setRetry(target?.replyTo ?? lastUnreadOutgoing(conv.views())?.id);
+        }
+        const reason = error instanceof ReplyError ? error.message : 'не удалось подготовить ответ';
+        fail('персонаж не ответил', reason);
+        if (!screen) toast('error', `Персонаж не ответил: ${reason}`);
+    } finally {
+        job.running = false;
+        job.request = undefined;
+        if (job.dueAt != null) {
+            scheduleReply(job);
+        } else {
+            releaseReply(job);
+        }
+    }
+
+    async function runLockedReply() {
         let writing;
         do {
             writing = conv.flush();
@@ -289,25 +367,6 @@ async function runReply(job) {
             return;
         }
         await replyOnce(job, history, target);
-    } catch (error) {
-        if (job.outgoing === checkingOutgoing && job.outgoing.size === outgoingCount) job.dueAt = null;
-        if (!getSettings().enabled || job.request?.signal.aborted) return;
-        const screen = screenFor(conv);
-        screen?.setTyping(false);
-        if (job.dueAt == null) {
-            screen?.setRetry(target?.replyTo ?? lastUnreadOutgoing(conv.views())?.id);
-        }
-        const reason = error instanceof ReplyError ? error.message : 'не удалось подготовить ответ';
-        fail('персонаж не ответил', reason);
-        if (!screen) toast('error', `Персонаж не ответил: ${reason}`);
-    } finally {
-        job.running = false;
-        job.request = undefined;
-        if (job.dueAt != null) {
-            scheduleReply(job);
-        } else {
-            releaseReply(job);
-        }
     }
 }
 
@@ -344,7 +403,6 @@ export async function resetCurrentMemory() {
 }
 
 export async function openForCurrentCharacter() {
-    if (opening) return;
     const ctx = getCtx();
     if (!getSettings().enabled) return toast('info', 'Связь выключена в настройках расширения.');
     if (ctx.groupId) return toast('info', 'Групповые чаты пока не поддерживаются.');
@@ -353,8 +411,18 @@ export async function openForCurrentCharacter() {
     const ch = characterId == null ? null : ctx.characters?.[characterId];
     if (!ch) return toast('warning', 'Выберите персонажа, чтобы открыть переписку.');
     if (getOpenScreen()?.isOpen()) return;
-    const avatar = ch.avatar;
+    return openForCharacter(ch, characterId);
+}
 
+export function openForAvatar(avatar) {
+    const character = getCtx().characters?.find(entry => entry?.avatar === avatar);
+    if (character) return openForCharacter(character);
+}
+
+async function openForCharacter(ch, characterId) {
+    if (opening || !getSettings().enabled) return;
+    const avatar = ch.avatar;
+    if (visibleConversation?.avatar === avatar && getOpenScreen()?.isOpen()) return;
     opening = true;
     let conv;
     try {
@@ -381,11 +449,13 @@ export async function openForCurrentCharacter() {
                 images: draft.previewUrl ? [draft.previewUrl] : [],
             }, 'pending');
             const message = createMessage({ id, isUser: true, name, text: draft.text, now });
-            const saving = sending.append(message, {
-                imageFile: draft.file, upload: () => uploadImage(draft.file, ch.name),
+            const saved = await withOutgoingActivity(ch.avatar, () => {
+                const saving = sending.append(message, {
+                    persona: snapshot, imageFile: draft.file, upload: () => uploadImage(draft.file, ch.name),
+                });
+                onUserMessage(sending, ch, id, now, snapshot);
+                return saving;
             });
-            onUserMessage(sending, ch, id, now, snapshot);
-            const saved = await saving;
             const visible = screenFor(sending);
             if (visible) showSaved(visible, saved);
         } catch (e) {
@@ -406,9 +476,11 @@ export async function openForCurrentCharacter() {
             visibleConversation.lastOutgoing = id;
             screen.setRetry();
             screen.setState(id, 'pending');
-            const saving = sending.retry(id);
-            onUserMessage(sending, ch, id, Date.now(), personaSnapshot(view));
-            const saved = await saving;
+            const saved = await withOutgoingActivity(ch.avatar, () => {
+                const saving = sending.retry(id);
+                onUserMessage(sending, ch, id, Date.now(), personaSnapshot(view));
+                return saving;
+            });
             const visible = screenFor(sending);
             if (visible) showSaved(visible, saved);
         } catch (error) {
@@ -423,18 +495,19 @@ export async function openForCurrentCharacter() {
     try {
         const current = getCtx();
         const currentCharacter = current.characters?.[current.characterId];
-        if (current.groupId || current.characterId !== characterId || !currentCharacter || currentCharacter.avatar !== avatar) {
+        if (!getSettings().enabled || (characterId != null
+            && (current.groupId || current.characterId !== characterId || currentCharacter?.avatar !== avatar))) {
             conv.release();
             return;
         }
-        if (activeSvyazChat(current)) {
+        if (isOpenInTavern(conv, current) || (characterId != null && activeSvyazChat(current))) {
             conv.release();
             return toast('warning', SVYAZ_CHAT_WARNING);
         }
         const views = conv.views().map(displayView);
         const screen = openScreen({
             name: ch.name,
-            avatarUrl: avatar ? `/thumbnail?type=avatar&file=${encodeURIComponent(avatar)}` : '',
+            avatarUrl: avatarThumbnail(avatar),
             views,
             enterSends: () => getSettings().enterSends,
             onSend: send,
@@ -451,7 +524,13 @@ export async function openForCurrentCharacter() {
                 conv.release();
             },
         });
-        visibleConversation = { key: conv.key, screen };
+        visibleConversation = { key: conv.key, screen, avatar };
+        void withBrowserActivity(screenActivity(conv), () => {
+            if (screen.signal.aborted) return;
+            return new Promise(resolve => screen.signal.addEventListener('abort', resolve, { once: true }));
+        }, screen.signal).catch(() => {
+            if (!screen.signal.aborted) log('не удалось отметить открытый экран');
+        });
         for (const id of readUpTo(views)) screen.setRead(id, true);
         if (!replyQueues.has(conv.key)) screen.setRetry(lastUnreadOutgoing(views)?.id);
     } catch (e) {

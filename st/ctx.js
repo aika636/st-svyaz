@@ -1,7 +1,18 @@
 import { mergeSettings } from '../core/settings.js';
 import { isSvyazFileName } from '../core/chatfile.js';
+import { accountKey, checkProactiveAccount } from './account.js';
 
 export const MODULE = 'Svyaz';
+const SHARED_SETTINGS = ['enabled', 'proactiveEnabled', 'proactiveChars', 'activeFrom', 'activeTo', 'gapMin',
+    'gapMax', 'silenceHours', 'proactivePerDay', 'maxUnanswered', 'catchUp', 'notifications', 'profileId', 'imageMode',
+    'historyLength', 'maxTokens', 'memoryEnabled', 'summaryEvery', 'characterPhotos', 'photosPerDay'];
+const REQUEST_SETTINGS = [...SHARED_SETTINGS.filter(key => key !== 'notifications'), 'extraPrompt'];
+const PENDING_SETTINGS = [...SHARED_SETTINGS, 'extraPrompt'];
+const PENDING_SETTINGS_PREFIX = 'svyaz-pending-settings:';
+const SETTINGS_SAVE_GRACE_MS = 30_000;
+const settingsListeners = new Set();
+const pendingLocally = {};
+let settingsChannel;
 export const getCtx = () => SillyTavern.getContext();
 export const getEventTypes = ctx => ctx?.event_types ?? ctx?.eventTypes ?? {};
 
@@ -26,16 +37,121 @@ export function toast(kind, msg) {
 // Настройки: мерж и починка при каждом чтении; в хранилище пишем только если что-то изменилось.
 export function getSettings(ctx = getCtx()) {
     const store = ctx.extensionSettings;
-    const merged = mergeSettings(store?.[MODULE]);
+    const merged = mergeSettings({ ...store?.[MODULE], ...pendingSettingsPatch() });
     if (!store) return merged;
     if (JSON.stringify(store[MODULE]) !== JSON.stringify(merged)) store[MODULE] = merged;
     return store[MODULE];
 }
 
 export function patchSettings(patch) {
-    const s = getSettings();
-    Object.assign(s, patch);
-    getCtx().extensionSettings[MODULE] = mergeSettings(s);
+    const settings = mergeSettings({ ...getSettings(), ...patch });
+    const shared = SHARED_SETTINGS.filter(key => Object.hasOwn(patch, key));
+    const expires = activityTime() + SETTINGS_SAVE_GRACE_MS;
+    if (Object.hasOwn(patch, 'extraPrompt')) pendingLocally.extraPrompt = { expires, value: settings.extraPrompt };
+    if (shared.length) {
+        if (shared.includes('gapMin') && !shared.includes('gapMax')) shared.push('gapMax');
+        const edits = Object.fromEntries(shared.map(key => [key, { expires, value: settings[key] }]));
+        for (const [key, edit] of Object.entries(edits)) {
+            pendingLocally[key] = edit;
+            try { localStorage.setItem(accountKey(PENDING_SETTINGS_PREFIX + key), JSON.stringify(edit)); } catch { /* BroadcastChannel. */ }
+        }
+        settingsChannel?.postMessage(edits);
+    }
+    applySettings(settings);
     getCtx().saveSettingsDebounced();
-    return getCtx().extensionSettings[MODULE];
+    return settings;
+}
+
+function activityTime() {
+    return performance.timeOrigin + performance.now();
+}
+
+function needsSettingsSave(key, edit, saved, now) {
+    if (!edit || (saved && JSON.stringify(saved[key]) === JSON.stringify(edit.value))) return false;
+    if (edit.expires > now) return true;
+    if (!REQUEST_SETTINGS.includes(key)) return false;
+    // Устаревший снимок настроек не должен вернуть прежнего получателя или режим вложений.
+    if (saved) throw new Error('не удалось подтвердить сохранение настроек «Связи»');
+    return true;
+}
+
+function pendingSetting(key, saved, now) {
+    if (key === 'extraPrompt') return pendingMemorySetting(key, saved, now);
+    const storageKey = accountKey(PENDING_SETTINGS_PREFIX + key);
+    let stored;
+    try {
+        stored = localStorage.getItem(storageKey);
+    } catch {
+        return pendingMemorySetting(key, saved, now);
+    }
+    if (!stored) return;
+    let edit;
+    try { edit = JSON.parse(stored); } catch { return; }
+    if (needsSettingsSave(key, edit, saved, now)) return edit;
+    try {
+        if (localStorage.getItem(storageKey) === stored) localStorage.removeItem(storageKey);
+    } catch { /* Хранилище уже недоступно. */ }
+}
+
+function pendingMemorySetting(key, saved, now) {
+    const edit = pendingLocally[key];
+    if (needsSettingsSave(key, edit, saved, now)) return edit;
+    delete pendingLocally[key];
+}
+
+function pendingSettingsPatch(saved) {
+    const patch = {};
+    const now = activityTime();
+    for (const key of PENDING_SETTINGS) {
+        const edit = pendingSetting(key, saved, now);
+        if (edit) patch[key] = edit.value;
+    }
+    return patch;
+}
+
+export const proactiveSettingsKey = settings => JSON.stringify(REQUEST_SETTINGS.map(key => settings[key]));
+
+export async function refreshProactiveSettings() {
+    const ctx = getCtx();
+    await checkProactiveAccount(ctx);
+    const response = await fetch('/api/settings/get', {
+        method: 'POST', headers: ctx.getRequestHeaders(), body: '{}', cache: 'no-store',
+    });
+    if (!response.ok) throw new Error('не удалось перечитать настройки «Связи»');
+    const { settings } = await response.json();
+    const saved = mergeSettings(JSON.parse(settings).extension_settings?.[MODULE]);
+    const patch = { ...Object.fromEntries(REQUEST_SETTINGS.map(key => [key, saved[key]])), ...pendingSettingsPatch(saved) };
+    const current = getSettings();
+    if (Object.entries(patch).every(([key, value]) => JSON.stringify(current[key]) === JSON.stringify(value))) return current;
+    return applySettings(patch);
+}
+
+function applySettings(patch) {
+    const settings = mergeSettings({ ...getSettings(), ...patch });
+    getCtx().extensionSettings[MODULE] = settings;
+    for (const listener of settingsListeners) listener(settings);
+    return settings;
+}
+
+export function onSettingsChanged(listener) {
+    settingsListeners.add(listener);
+}
+
+export function syncSettingsBetweenTabs() {
+    const ctx = getCtx();
+    const updated = getEventTypes(ctx).SETTINGS_UPDATED;
+    if (updated) ctx.eventSource?.on(updated, () => {
+        if (Object.keys(pendingSettingsPatch()).length) void refreshProactiveSettings().catch(() => {});
+    });
+    if (!globalThis.BroadcastChannel) return;
+    settingsChannel = new BroadcastChannel(accountKey('svyaz-settings'));
+    settingsChannel.onmessage = ({ data }) => {
+        if (!data || typeof data !== 'object') return;
+        const shared = SHARED_SETTINGS.filter(key => data[key]?.expires > activityTime());
+        if (!shared.length) return;
+        for (const key of shared) {
+            if (!(pendingLocally[key]?.expires > data[key].expires)) pendingLocally[key] = data[key];
+        }
+        applySettings(pendingSettingsPatch());
+    };
 }

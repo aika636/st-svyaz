@@ -1,6 +1,7 @@
 import { openScreen } from '../ui/screen.js';
 import { finishReply, playReply } from '../ui/reply-playback.js';
 import { replySchedule } from '../core/reply.js';
+import { showProactiveToast } from '../ui/proactive-notice.js';
 
 const REPLY = ['Хорошо, я уже у моста', 'Заняла место у воды 🌿', 'Жду тебя!'];
 
@@ -86,6 +87,26 @@ let screen;
 let reopening = false;
 let nextId = 0;
 let attachment;
+
+const previewToaster = {
+    info(text, title, { onclick }) {
+        const toast = document.createElement('div');
+        toast.className = 'svz-preview-toast';
+        const heading = document.createElement('strong');
+        heading.textContent = title;
+        const message = document.createElement('div');
+        message.className = 'toast-message';
+        message.textContent = text;
+        toast.setAttribute('role', 'status');
+        toast.append(heading, message);
+        toast.addEventListener('click', () => {
+            toast.remove();
+            onclick();
+        });
+        document.body.append(toast);
+        return [toast];
+    },
+};
 
 function showTyping() {
     screen?.setTyping(typing.checked, 'Аня печатает…');
@@ -226,6 +247,12 @@ document.getElementById('svz-preview-emoji').addEventListener('click', () => {
 document.getElementById('svz-preview-attach').addEventListener('click', showAttachment);
 document.getElementById('svz-preview-incoming').addEventListener('click', () => {
     screen?.addMessage({ id: `in-${++nextId}`, text: 'Тогда до встречи!', ts: Date.now() });
+});
+document.getElementById('svz-preview-proactive').addEventListener('click', () => {
+    screen?.close();
+    document.querySelector('.svz-preview').open = false;
+    document.querySelector('.svz-preview-toast')?.remove();
+    showProactiveToast('Аня', 'На набережной сегодня пахнет сиренью.', openChat, previewToaster);
 });
 
 openChat();

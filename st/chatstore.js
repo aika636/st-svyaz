@@ -2,15 +2,42 @@ import { messageId, sameMessageView, toViews } from '../core/message.js';
 import { hasPhotoSlot, isEmptyPhotoMessage, photoOf } from '../core/character-photo.js';
 import { pendingForSummary } from '../core/memory.js';
 import { readUpTo } from '../core/read.js';
+import { debitProactive, proactiveHistory, recentProactiveSpend, refundProactive } from '../core/proactive.js';
 import { generatedPhotoUrl, userImageUrl } from '../core/image-path.js';
 import { makeFileName, makeHeader, splitChat, hasSvyazMark, isSvyazFileName } from '../core/chatfile.js';
-import { getCtx, isOpenInTavern } from './ctx.js';
+import { getCtx, isOpenInTavern, warn } from './ctx.js';
 import { activePhotoIds, photoLimitFor, photoLimitInContext } from './character-photos.js';
+import { isSendingOutgoing, withBrowserLock } from './browser-lock.js';
+import { fileIsOpenInTavern } from './chat-guard.js';
+
+const HISTORY_HASH_OFFSET = 2166136261;
+const HISTORY_HASH_PRIME = 16777619;
 
 const conversations = new Map();
 const draftsByAvatar = new Map();
 const openingByAvatar = new Map();
 const cacheKey = (avatar, file) => JSON.stringify([avatar, file]);
+const messageListeners = new Set();
+
+export function onConversationMessage(listener) {
+    messageListeners.add(listener);
+}
+
+function messageWritten(avatar) {
+    for (const listener of messageListeners) {
+        try {
+            listener(avatar);
+        } catch {
+            warn('не удалось отправить сигнал о записи сообщения');
+        }
+    }
+}
+
+function opportunityFor(token, count) {
+    let hash = HISTORY_HASH_OFFSET;
+    for (const symbol of token) hash = Math.imul(hash ^ symbol.codePointAt(0), HISTORY_HASH_PRIME);
+    return `${count}:${(hash >>> 0).toString(16)}`;
+}
 
 export function newMessageId() {
     const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -51,8 +78,7 @@ async function listFiles(avatar) {
 const readFile = async (avatar, file) => splitChat(await post('/api/chats/get', { avatar_url: avatar, file_name: file }));
 
 function withWriteLock(avatar, write) {
-    const locks = globalThis.navigator?.locks;
-    return locks ? locks.request(`svyaz-chat:${avatar}`, write) : write();
+    return withBrowserLock(`svyaz-chat:${avatar}`, 'writes', write);
 }
 
 function conversationFor(avatar, file, chat) {
@@ -93,7 +119,17 @@ function conversationFor(avatar, file, chat) {
         }
     }
 
-    async function writeFile(nextHeader, nextMessages, onUncertain) {
+    async function writeFile(prepare, { onUncertain, requireIdle = false } = {}) {
+        const [opened, sending] = await Promise.all([
+            fileIsOpenInTavern({ file, avatar }),
+            requireIdle && isSendingOutgoing(avatar),
+        ]);
+        if (opened) throw new Error('файл переписки открыт в обычном чате SillyTavern');
+        if (sending) return false;
+        checkActiveFile();
+        const change = prepare();
+        if (!change) return false;
+        const { header: nextHeader = header, messages: nextMessages = messages } = change;
         await post('/api/chats/save', {
             avatar_url: avatar, file_name: file, chat: [nextHeader, ...nextMessages], force: true,
         }, onUncertain);
@@ -101,6 +137,7 @@ function conversationFor(avatar, file, chat) {
         forgetDraft();
         header = nextHeader;
         messages = nextMessages;
+        return true;
     }
 
     function savedViews() {
@@ -129,11 +166,15 @@ function conversationFor(avatar, file, chat) {
                 : unsaved.filter(entry => messageId(entry.message) === retryId);
             if (writable.length) {
                 const nextMessages = [...messages, ...writable.map(entry => entry.message)];
-                await writeFile(header, nextMessages, () => {
+                const persona = writable.findLast(entry => entry.message.is_user && entry.persona)?.persona;
+                const nextHeader = persona ? svyazHeader({ persona }) : header;
+                const onUncertain = () => {
                     for (const entry of writable) entry.uncertain = true;
-                });
+                };
+                await writeFile(() => ({ header: nextHeader, messages: nextMessages }), { onUncertain });
                 const written = new Set(writable);
                 unsaved = unsaved.filter(entry => !written.has(entry));
+                messageWritten(avatar);
             }
             const remaining = new Set(unsaved);
             const ids = new Set(messages.map(messageId));
@@ -210,7 +251,7 @@ function conversationFor(avatar, file, chat) {
         }
     }
 
-    function append(messageOrPrepare, { retryOnFailure = true, replyTo, positionalTarget, imageFile, upload } = {}) {
+    function append(messageOrPrepare, { retryOnFailure = true, replyTo, positionalTarget, imageFile, upload, persona } = {}) {
         return enqueue(async () => {
             const prepared = typeof messageOrPrepare === 'function' ? await messageOrPrepare() : messageOrPrepare;
             const isBatch = Array.isArray(prepared);
@@ -218,6 +259,10 @@ function conversationFor(avatar, file, chat) {
                 : { ...message, extra: { ...message.extra, svyazId: newMessageId() } });
             if (!batch.length) return { messages: [], confirmedIds: [] };
             const entries = batch.map(message => ({ message, uncertain: false }));
+            if (persona) {
+                const outgoing = entries.findLast(entry => entry.message.is_user);
+                if (outgoing) outgoing.persona = { name: persona.userName, description: persona.persona ?? '' };
+            }
             const photoEntry = entries.find(entry => photoOf(entry.message)?.state === 'pending');
             if (imageFile) Object.assign(entries[0], { imageFile, prepareImage: upload });
             unsaved.push(...entries);
@@ -252,13 +297,103 @@ function conversationFor(avatar, file, chat) {
         }));
     }
 
+    function proactiveState() {
+        if (!hasFile) return null;
+        const chat = messages.filter(message => !message.is_system);
+        if (!chat.length) return null;
+        const token = JSON.stringify(chat.map(message => [Boolean(message.is_user), messageId(message)
+            ?? [message.send_date, message.mes, message.name]]));
+        const { proactive, persona } = header.chat_metadata.svyaz;
+        const history = proactiveHistory(chat, proactive);
+        return {
+            ...history, token, opportunity: opportunityFor(token, chat.length),
+            legacySpend: !proactive?.spent && Object.keys(history.ledger.spent).length > 0,
+            unsaved: unsaved.length > 0,
+            persona: {
+                userName: persona?.name || chat.findLast(message => message.is_user)?.name || header.user_name,
+                persona: typeof persona?.description === 'string' ? persona.description : '',
+            },
+        };
+    }
+
+    function migrateProactiveSpend() {
+        return mergeFile(() => {
+            const state = proactiveState();
+            if (!state?.legacySpend) return;
+            const proactive = { ...state.ledger, spent: recentProactiveSpend(state.ledger, Date.now()) };
+            return { header: svyazHeader({ proactive }) };
+        });
+    }
+
+    async function reserveProactive(expected, authorize) {
+        let attempt;
+        try {
+            const wrote = await withFreshFile(() => writeFile(() => {
+                const state = proactiveState();
+                if (!state || state.unsaved || state.token !== expected.token
+                    || state.ledger.attempt?.id !== expected.ledger.attempt?.id) return;
+                const request = authorize(state);
+                if (!request) return;
+                const proactive = debitProactive(state.ledger, { ...request, id: newMessageId() });
+                if (!proactive) return;
+                attempt = proactive.attempt;
+                return { header: svyazHeader({ proactive }) };
+            }, { requireIdle: true }));
+            return wrote ? attempt : null;
+        } catch (error) {
+            if (attempt) {
+                await releaseProactive(attempt.id).catch(() => warn('не удалось отменить резерв проактивного запроса'));
+            }
+            throw error;
+        }
+    }
+
+    function releaseProactive(attemptId) {
+        return mergeFile(() => {
+            const ledger = header.chat_metadata.svyaz.proactive;
+            const proactive = ledger && refundProactive(ledger, attemptId);
+            if (proactive) return { header: svyazHeader({ proactive }) };
+        });
+    }
+
+    function appendProactive(batch, token, attemptId, sendDates) {
+        return withFreshFile(async () => {
+            const photo = batch.find(message => photoOf(message)?.state === 'pending');
+            const allowed = photo && !await canReservePhoto(messageId(photo))
+                ? batch.filter(message => message !== photo)
+                : batch;
+            let written;
+            try {
+                const wrote = await writeFile(() => {
+                    const state = proactiveState();
+                    if (!state || state.unsaved || state.token !== token || state.ledger.attempt?.id !== attemptId) return;
+                    const dates = sendDates(state);
+                    if (!dates.length || !allowed.length) return;
+                    const deliveredAt = Date.now();
+                    written = allowed.slice(0, dates.length).map((message, index) => ({
+                        ...message, send_date: new Date(dates[index]).toISOString(),
+                        ...(message.extra.svyazProactive === 'catchUp' && {
+                            extra: { ...message.extra, svyazProactiveDeliveredAt: deliveredAt },
+                        }),
+                    }));
+                    return { messages: [...messages, ...written] };
+                }, { requireIdle: true });
+                if (!wrote) return null;
+            } catch (error) {
+                if (!written || !await refresh().catch(() => false)) throw error;
+                const freshIds = new Set(messages.map(messageId));
+                if (!written.every(message => freshIds.has(messageId(message)))) throw error;
+            }
+            messageWritten(avatar);
+            return { messages: written, views: views() };
+        });
+    }
+
     function mergeFile(update) {
         return withFreshFile(async () => {
             const change = await update();
             if (!change) return false;
-            checkActiveFile();
-            await writeFile(change.header ?? header, change.messages ?? messages);
-            return true;
+            return writeFile(() => change);
         });
     }
 
@@ -336,9 +471,9 @@ function conversationFor(avatar, file, chat) {
         return { summary, summaryResetId };
     }
 
-    function memoryHeader(fields) {
+    function svyazHeader(fields) {
         const metadata = header.chat_metadata;
-        return { ...header, chat_metadata: { ...metadata, svyaz: fields } };
+        return { ...header, chat_metadata: { ...metadata, svyaz: { ...metadata.svyaz, ...fields } } };
     }
 
     function saveSummary(previous, pending, summary, { historyLength, summaryEvery }) {
@@ -347,7 +482,7 @@ function conversationFor(avatar, file, chat) {
             const fresh = pendingForSummary(savedViews(), previous.summary, historyLength, summaryEvery);
             const unchanged = pending.every((view, index) => sameMessageView(view, fresh[index]));
             if (!unchanged) return;
-            return { header: memoryHeader({ ...header.chat_metadata.svyaz, summary }) };
+            return { header: svyazHeader({ summary }) };
         });
     }
 
@@ -355,7 +490,7 @@ function conversationFor(avatar, file, chat) {
         return mergeFile(() => {
             const svyaz = { ...header.chat_metadata.svyaz, summaryResetId: newMessageId() };
             delete svyaz.summary;
-            return { header: memoryHeader(svyaz) };
+            return { header: { ...header, chat_metadata: { ...header.chat_metadata, svyaz } } };
         });
     }
 
@@ -407,6 +542,11 @@ function conversationFor(avatar, file, chat) {
                 requireOpen();
                 return messages.length + unsaved.length;
             },
+            proactiveState,
+            migrateProactiveSpend,
+            reserveProactive,
+            releaseProactive,
+            appendProactive,
             refresh() {
                 requireOpen();
                 return conversation.refresh();
@@ -495,17 +635,22 @@ async function loadConversation(character) {
         return conversationFor(avatar, file, chat);
     }
 
-    const file = makeFileName();
-    const header = makeHeader({ userName: getCtx().name1, characterName: character.name });
-    return conversationFor(avatar, file, { header, messages: [], hasFile: false });
+    return null;
 }
 
-export async function openConversation(character) {
+function draftConversation(character) {
+    const file = makeFileName();
+    const header = makeHeader({ userName: getCtx().name1, characterName: character.name });
+    return conversationFor(character.avatar, file, { header, messages: [], hasFile: false });
+}
+
+export async function openConversation(character, { existingOnly = false } = {}) {
     const avatar = character.avatar;
     const opening = openingByAvatar.get(avatar) ?? loadConversation(character);
     openingByAvatar.set(avatar, opening);
     try {
-        const conversation = await opening;
+        const conversation = await opening ?? (existingOnly ? null : draftsByAvatar.get(avatar) ?? draftConversation(character));
+        if (!conversation) return null;
         return conversation.acquire();
     } finally {
         if (openingByAvatar.get(avatar) === opening) openingByAvatar.delete(avatar);

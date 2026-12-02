@@ -5,7 +5,7 @@ export function readUpTo(views) {
         if (view.state === 'failed') continue;
         if (view.isUser) {
             outgoing.set(view.id, outgoing.size + 1);
-        } else {
+        } else if (!view.proactive) {
             // Ответ может сохраниться после сообщений, которых ещё не было в запросе.
             const through = outgoing.get(view.replyTo) ?? outgoing.size;
             readThrough = Math.max(readThrough, through);

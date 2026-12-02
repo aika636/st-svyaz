@@ -4,6 +4,11 @@ export const LIMITS = Object.freeze({
     maxTokens: { min: 32, max: 2000 },
     photosPerDay: { min: 0, max: 50 },
     replyWait: { min: 0, max: 15000 },
+    gapMin: { min: 15, max: 1440 },
+    gapMax: { min: 15, max: 2880 },
+    silenceHours: { min: 1, max: 72 },
+    proactivePerDay: { min: 0, max: 30 },
+    maxUnanswered: { min: 1, max: 5 },
     extraPrompt: 4000,
 });
 
@@ -20,6 +25,17 @@ export const DEFAULTS = Object.freeze({
     maxTokens: 300,
     replyWait: 2500,
     extraPrompt: '',
+    proactiveEnabled: false,
+    proactiveChars: Object.freeze([]),
+    activeFrom: '09:00',
+    activeTo: '23:00',
+    gapMin: 90,
+    gapMax: 300,
+    silenceHours: 8,
+    proactivePerDay: 3,
+    maxUnanswered: 2,
+    catchUp: true,
+    notifications: false,
 });
 
 const bool = (v, d) => (typeof v === 'boolean' ? v : d);
@@ -30,9 +46,19 @@ function numberSetting(value, key) {
     return Math.min(max, Math.max(min, Math.round(value)));
 }
 
+export function validAvatar(value) {
+    return typeof value === 'string' && value.trim() === value && value !== '' && value !== '.' && value !== '..'
+        && !/[/\\\u0000-\u001f\u007f\p{Surrogate}]/u.test(value);
+}
+
+function timeSetting(value, key) {
+    return typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : DEFAULTS[key];
+}
+
 // Возвращает новый объект: известные ключи проверены, битые заменены дефолтами, лишние отброшены.
 export function mergeSettings(raw) {
     const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const gapMin = numberSetting(r.gapMin, 'gapMin');
     return {
         enabled: bool(r.enabled, DEFAULTS.enabled),
         enterSends: bool(r.enterSends, DEFAULTS.enterSends),
@@ -46,5 +72,16 @@ export function mergeSettings(raw) {
         maxTokens: numberSetting(r.maxTokens, 'maxTokens'),
         replyWait: numberSetting(r.replyWait, 'replyWait'),
         extraPrompt: typeof r.extraPrompt === 'string' ? r.extraPrompt.slice(0, LIMITS.extraPrompt) : DEFAULTS.extraPrompt,
+        proactiveEnabled: bool(r.proactiveEnabled, DEFAULTS.proactiveEnabled),
+        proactiveChars: [...new Set((Array.isArray(r.proactiveChars) ? r.proactiveChars : []).filter(validAvatar))],
+        activeFrom: timeSetting(r.activeFrom, 'activeFrom'),
+        activeTo: timeSetting(r.activeTo, 'activeTo'),
+        gapMin,
+        gapMax: Math.max(gapMin, numberSetting(r.gapMax, 'gapMax')),
+        silenceHours: numberSetting(r.silenceHours, 'silenceHours'),
+        proactivePerDay: numberSetting(r.proactivePerDay, 'proactivePerDay'),
+        maxUnanswered: numberSetting(r.maxUnanswered, 'maxUnanswered'),
+        catchUp: bool(r.catchUp, DEFAULTS.catchUp),
+        notifications: bool(r.notifications, DEFAULTS.notifications),
     };
 }

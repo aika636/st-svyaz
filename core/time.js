@@ -1,4 +1,5 @@
 const LOCALE = 'ru-RU';
+export const ONLINE_AFTER_MESSAGE_MS = 5 * 60_000;
 
 // send_date в чатах ST: число, ISO-строка или «человеческая» строка. Нераспознанное -> null.
 export function parseSendDate(v) {
@@ -32,6 +33,17 @@ export function dayLabel(ts, now = Date.now()) {
     return new Date(ts).toLocaleDateString(LOCALE, sameYear
         ? { day: 'numeric', month: 'long' }
         : { day: 'numeric', month: 'long', year: 'numeric' });
+}
+
+export function presenceStatus(lastCharAt, { now = Date.now(), playing = false } = {}) {
+    if (playing) return 'в сети';
+    if (lastCharAt == null) return '';
+    if (now - lastCharAt < ONLINE_AFTER_MESSAGE_MS) return 'в сети';
+    if (dayKey(lastCharAt) === dayKey(now)) return `был(а) в сети в ${formatTime(lastCharAt)}`;
+    const yesterday = new Date(now);
+    yesterday.setDate(yesterday.getDate() - 1);
+    if (dayKey(lastCharAt) === dayKey(yesterday)) return `был(а) в сети вчера в ${formatTime(lastCharAt)}`;
+    return `был(а) в сети ${dayLabel(lastCharAt, now)}`;
 }
 
 // views: [{ts,...}] по порядку -> [{key,label,items}]

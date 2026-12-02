@@ -1,5 +1,6 @@
 import { generatedPhotoUrl } from '../core/image-path.js';
 import { getCtx, getSettings, isOpenInTavern, log } from './ctx.js';
+import { accountKey } from './account.js';
 
 const IMAGE_EXTENSION = 'stable-diffusion';
 const PHOTO_LOCK_PREFIX = 'svyaz-photo:';
@@ -89,8 +90,9 @@ export async function activePhotoIds() {
     const locks = globalThis.navigator?.locks;
     try {
         const held = locks ? (await locks.query()).held : [];
-        return new Set([...activePhotos, ...held.filter(lock => lock.name.startsWith(PHOTO_LOCK_PREFIX))
-            .map(lock => lock.name.slice(PHOTO_LOCK_PREFIX.length))]);
+        const prefix = accountKey(PHOTO_LOCK_PREFIX);
+        return new Set([...activePhotos, ...held.filter(lock => lock.name.startsWith(prefix))
+            .map(lock => lock.name.slice(prefix.length))]);
     } catch {
         return null;
     }
@@ -107,7 +109,7 @@ export function reservePhoto(id) {
         finished.resolve();
     }
     if (!locks) return Promise.resolve(release);
-    void locks.request(PHOTO_LOCK_PREFIX + id, { ifAvailable: true }, lock => {
+    void locks.request(accountKey(PHOTO_LOCK_PREFIX + id), { ifAvailable: true }, lock => {
         acquired.resolve(lock ? release : null);
         if (lock) return finished.promise;
         release();
