@@ -21,6 +21,8 @@
     --svz-radius-control: 8px;
     --svz-avatar-size: 40px;
     --svz-attachment-size: 56px;
+    --svz-photo-width: 184px;
+    --svz-photo-height: 112px;
     --svz-bubble-max-width: 85%;
 
     --svz-feed-padding: 8px;
@@ -110,9 +112,49 @@
 .svz-msg--in .svz-bubble { background: var(--svz-bubble-in); color: var(--svz-bubble-in-text); }
 .svz-msg--out .svz-bubble { background: var(--svz-bubble-out); color: var(--svz-bubble-out-text); }
 .svz-img { border-radius: var(--svz-radius-bubble); margin-bottom: 4px; }
+.svz-screen .svz-photo-thumb {
+    display: block;
+    max-width: 100%;
+    margin-bottom: 4px;
+    border-radius: var(--svz-radius-bubble);
+    overflow: hidden;
+}
+.svz-photo-thumb .svz-img { margin: 0; }
+.svz-photo-frame {
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    width: var(--svz-photo-width);
+    max-width: 100%;
+    height: var(--svz-photo-height);
+    margin-bottom: 4px;
+    border-radius: var(--svz-radius-bubble);
+    background: var(--svz-surface);
+    color: var(--svz-text);
+    text-align: center;
+}
+.svz-photo--done .svz-photo-frame { place-content: stretch; }
+.svz-photo-frame .svz-photo-thumb { width: 100%; height: 100%; margin: 0; }
+.svz-photo-frame .svz-img { width: 100%; height: 100%; max-height: none; object-fit: cover; }
+.svz-photo-status { padding-inline: 8px; }
+.svz-screen .svz-retry-photo { padding-inline: 8px; color: var(--svz-accent); font-weight: 600; }
+.svz-photo-viewer {
+    max-width: calc(100vw - 24px);
+    max-height: calc(100dvh - 24px);
+    padding: 8px;
+    border: 0;
+    border-radius: var(--svz-radius-bubble);
+    background: var(--svz-bg);
+    color: var(--svz-text);
+}
+.svz-photo-viewer[open] { display: grid; justify-items: end; gap: 4px; }
+.svz-photo-viewer::backdrop { background: rgb(0 0 0 / 65%); }
+.svz-photo-full { display: block; max-width: 100%; max-height: calc(100dvh - 90px); object-fit: contain; }
+.svz-photo-close .svz-icon { --svz-icon-source: var(--svz-icon-close); }
 .svz-msg--pending .svz-bubble { opacity: .7; }
 .svz-msg--failed .svz-bubble { outline: 1px solid var(--svz-accent); }
 .svz-time { text-align: right; }
+.svz-file-name { font-size: var(--svz-font-size-small); }
 .svz-read { color: var(--svz-accent); margin-inline-start: .45em; }
 .svz-retry {
     margin-block: var(--svz-message-gap);

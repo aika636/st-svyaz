@@ -19,3 +19,8 @@ export function userImageUrl(value, origin) {
         return null;
     }
 }
+
+export function generatedPhotoUrl(value, origin) {
+    if (typeof value !== 'string' || !/\.(?:png|jpe?g|webp|gif)$/i.test(value)) return null;
+    return userImageUrl(value, origin);
+}

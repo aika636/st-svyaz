@@ -30,6 +30,13 @@
                 <option value="caption">Только подписи Captioning</option>
                 <option value="off">Только отметка [фото]</option>
             </select>
+            <label class="checkbox_label">
+                <input type="checkbox" id="svz_character_photos" aria-describedby="svz_character_photos_hint">
+                <span>Персонаж присылает фото</span>
+            </label>
+            <label for="svz_photos_per_day">Фото в сутки</label>
+            <input class="text_pole" type="number" id="svz_photos_per_day" inputmode="numeric" aria-describedby="svz_character_photos_hint">
+            <small id="svz_character_photos_hint">Нужна настроенная генерация картинок SillyTavern.</small>
             <label for="svz_max_tokens">Максимум токенов ответа</label>
             <input class="text_pole" type="number" id="svz_max_tokens" inputmode="numeric">
             <label for="svz_reply_wait">Ожидание после сообщения (мс)</label>

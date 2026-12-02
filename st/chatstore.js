@@ -1,9 +1,11 @@
 import { messageId, sameMessageView, toViews } from '../core/message.js';
+import { hasPhotoSlot, isEmptyPhotoMessage, photoOf } from '../core/character-photo.js';
 import { pendingForSummary } from '../core/memory.js';
 import { readUpTo } from '../core/read.js';
-import { userImageUrl } from '../core/image-path.js';
+import { generatedPhotoUrl, userImageUrl } from '../core/image-path.js';
 import { makeFileName, makeHeader, splitChat, hasSvyazMark, isSvyazFileName } from '../core/chatfile.js';
 import { getCtx, isOpenInTavern } from './ctx.js';
+import { activePhotoIds, photoLimitFor, photoLimitInContext } from './character-photos.js';
 
 const conversations = new Map();
 const draftsByAvatar = new Map();
@@ -105,7 +107,7 @@ function conversationFor(avatar, file, chat) {
         return toViews(messages, location.origin);
     }
 
-    function save({ replyTo, positionalTarget, retryId } = {}) {
+    function save({ replyTo, positionalTarget, retryId, photoEntry } = {}) {
         return withWriteLock(avatar, async () => {
             checkActiveFile();
             const pending = unsaved;
@@ -118,6 +120,9 @@ function conversationFor(avatar, file, chat) {
                 if (!target || shifted || readUpTo(views).has(replyTo)) return null;
             }
             if (!fresh) throw new Error('файл переписки изменился');
+            if (photoEntry && !await canReservePhoto()) {
+                unsaved = unsaved.filter(entry => entry !== photoEntry);
+            }
             checkActiveFile();
             const writable = retryId == null
                 ? unsaved.filter(entry => !entry.uncertain && !entry.prepareImage)
@@ -131,7 +136,9 @@ function conversationFor(avatar, file, chat) {
                 unsaved = unsaved.filter(entry => !written.has(entry));
             }
             const remaining = new Set(unsaved);
-            return pending.filter(entry => !remaining.has(entry)).map(entry => messageId(entry.message));
+            const ids = new Set(messages.map(messageId));
+            return pending.filter(entry => !remaining.has(entry) && ids.has(messageId(entry.message)))
+                .map(entry => messageId(entry.message));
         });
     }
 
@@ -211,6 +218,7 @@ function conversationFor(avatar, file, chat) {
                 : { ...message, extra: { ...message.extra, svyazId: newMessageId() } });
             if (!batch.length) return { messages: [], confirmedIds: [] };
             const entries = batch.map(message => ({ message, uncertain: false }));
+            const photoEntry = entries.find(entry => photoOf(entry.message)?.state === 'pending');
             if (imageFile) Object.assign(entries[0], { imageFile, prepareImage: upload });
             unsaved.push(...entries);
             function removeBatch() {
@@ -219,12 +227,14 @@ function conversationFor(avatar, file, chat) {
             }
             try {
                 if (imageFile) await prepareImage(entries[0]);
-                const confirmedIds = await save({ replyTo, positionalTarget });
+                const confirmedIds = await save({ replyTo, positionalTarget, photoEntry });
                 if (!confirmedIds) {
                     removeBatch();
                     return null;
                 }
-                return isBatch ? { messages: batch, confirmedIds, views: views() }
+                const writtenBatch = batch.filter(message => confirmedIds.includes(messageId(message)));
+                if (!writtenBatch.length && photoEntry) return { views: views(), photoSkipped: true };
+                return isBatch ? { messages: writtenBatch, confirmedIds, views: views() }
                     : { message: entries[0].message, confirmedIds, views: views() };
             } catch (error) {
                 if (!retryOnFailure) removeBatch();
@@ -233,16 +243,92 @@ function conversationFor(avatar, file, chat) {
         });
     }
 
-    function mergeFile(update) {
+    function withFreshFile(task) {
         return enqueue(() => withWriteLock(avatar, async () => {
             checkActiveFile();
             if (!await refresh({ findExisting: true }) || !hasFile) return false;
             checkActiveFile();
-            const change = update();
+            return task();
+        }));
+    }
+
+    function mergeFile(update) {
+        return withFreshFile(async () => {
+            const change = await update();
             if (!change) return false;
+            checkActiveFile();
             await writeFile(change.header ?? header, change.messages ?? messages);
             return true;
-        }));
+        });
+    }
+
+    async function quotaHasSlot(ownPhotoId) {
+        const activeIds = await activePhotoIds();
+        if (!activeIds) return false;
+        activeIds.delete(ownPhotoId);
+        const limit = photoLimitInContext({ avatar, file });
+        return hasPhotoSlot(messages, limit, activeIds);
+    }
+
+    async function canReservePhoto(retryPhotoId) {
+        if (!await photoLimitFor({ avatar, file })) return false;
+        return quotaHasSlot(retryPhotoId);
+    }
+
+    async function hasReplyPhotoSlot() {
+        if (!await photoLimitFor({ avatar, file })) return false;
+        return withFreshFile(() => quotaHasSlot()).catch(() => false);
+    }
+
+    function unchangedEmptyPhoto(expected) {
+        const id = messageId(expected);
+        if (!id) return;
+        const matches = messages.filter(message => messageId(message) === id);
+        const [current] = matches;
+        if (matches.length === 1 && isEmptyPhotoMessage(current)
+            && JSON.stringify(current) === JSON.stringify(expected)) return current;
+    }
+
+    function replacePhoto(expected, update) {
+        return mergeFile(async () => {
+            const current = unchangedEmptyPhoto(expected);
+            if (!current) return;
+            const changed = await update(current);
+            if (changed) return { messages: messages.map(message => message === current ? changed : message) };
+        });
+    }
+
+    function canStartPhoto(expected) {
+        return withFreshFile(() => {
+            if (photoOf(unchangedEmptyPhoto(expected))?.state !== 'pending') return false;
+            return quotaHasSlot(messageId(expected));
+        });
+    }
+
+    async function retryPhoto(id) {
+        const current = messages.find(message => messageId(message) === id);
+        const photo = current && photoOf(current);
+        if (!photo || photo.state === 'done') return;
+        const pending = { ...current, extra: { ...current.extra, svyazPhoto: { prompt: photo.prompt, state: 'pending' } } };
+        const wrote = await replacePhoto(current, async () => await canReservePhoto(id) && pending);
+        if (wrote) return pending;
+    }
+
+    function finishPhoto(expected, url, generatedAt) {
+        const photo = photoOf(expected);
+        if (photo?.state !== 'pending') return false;
+        const valid = generatedPhotoUrl(url, location.origin);
+        return replacePhoto(expected, current => {
+            const extra = {
+                ...current.extra,
+                svyazPhoto: { prompt: photo.prompt, state: valid ? 'done' : 'failed' },
+            };
+            if (valid) {
+                extra.media = [{ url, type: 'image', source: 'generated' }];
+                extra.svyazPhoto.generatedAt = generatedAt;
+            }
+            return { ...current, extra };
+        });
     }
 
     function memory() {
@@ -332,6 +418,22 @@ function conversationFor(avatar, file, chat) {
             async retry(id) {
                 requireOpen();
                 return retry(id);
+            },
+            retryPhoto(id) {
+                requireOpen();
+                return retryPhoto(id);
+            },
+            hasPhotoSlot() {
+                requireOpen();
+                return hasReplyPhotoSlot();
+            },
+            canStartPhoto(expected) {
+                requireOpen();
+                return canStartPhoto(expected);
+            },
+            finishPhoto(expected, url, generatedAt = Date.now()) {
+                requireOpen();
+                return finishPhoto(expected, url, generatedAt);
             },
             memory() {
                 requireOpen();

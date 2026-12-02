@@ -1,5 +1,6 @@
 import { parseSendDate } from './time.js';
-import { userImageUrl } from './image-path.js';
+import { generatedPhotoUrl, userImageUrl } from './image-path.js';
+import { hasFileAttachments, isEmptyPhotoMessage, photoOf } from './character-photo.js';
 
 export function messageId(message) {
     const id = message?.extra?.svyazId;
@@ -7,10 +8,11 @@ export function messageId(message) {
 }
 
 // Сообщение в формате чата ST (is_user, name, mes, send_date, extra).
-export function createMessage({ id, isUser, name, text = '', images = [], now = Date.now(), replyTo }) {
+export function createMessage({ id, isUser, name, text = '', images = [], now = Date.now(), replyTo, photo }) {
     const extra = {};
     if (id) extra.svyazId = id;
     if (replyTo != null) extra.svyazReplyTo = replyTo;
+    if (!isUser && photo) extra.svyazPhoto = { prompt: photo, state: 'pending' };
     const urls = images.filter(u => typeof u === 'string' && u);
     if (urls.length) extra.media = urls.map(url => ({ url, type: 'image', source: 'upload' }));
     return {
@@ -35,11 +37,32 @@ function imagesOf(message, origin) {
     return images;
 }
 
+function displayedPhoto(message, origin) {
+    const photo = photoOf(message);
+    if (!photo) return;
+    if (photo.state !== 'done') return isEmptyPhotoMessage(message) ? photo : undefined;
+    const media = message.extra.media;
+    if (!hasFileAttachments(message) && typeof message.mes === 'string' && !message.mes.trim()
+        && Array.isArray(media) && media.length === 1
+        && media[0]?.source === 'generated' && media[0].type === 'image' && generatedPhotoUrl(media[0].url, origin)) return photo;
+}
+
+function fileNamesOf(message) {
+    const files = message.extra?.files;
+    if (!Array.isArray(files)) return [];
+    return files.map(file => {
+        const name = typeof file?.name === 'string' ? file.name.trim() : '';
+        return name || 'Вложение';
+    });
+}
+
 // Сообщение ST -> вид для экрана. Служебные (is_system) и не-объекты -> null.
 export function toView(m, id, origin) {
     if (!m || typeof m !== 'object' || m.is_system) return null;
     const replyTo = m.extra?.svyazReplyTo;
     const caption = m.extra?.svyazCaption;
+    const photo = displayedPhoto(m, origin);
+    const fileNames = fileNamesOf(m);
     return {
         id: messageId(m) ?? id,
         isUser: !!m.is_user,
@@ -49,6 +72,8 @@ export function toView(m, id, origin) {
         ts: parseSendDate(m.send_date),
         ...((typeof replyTo === 'string' || Number.isInteger(replyTo)) && { replyTo }),
         ...(typeof caption === 'string' && caption.trim() && { caption: caption.trim() }),
+        ...(photo && { photo: { prompt: photo.prompt, state: photo.state } }),
+        ...(fileNames.length && { fileNames }),
     };
 }
 
@@ -70,5 +95,7 @@ export function toViews(msgs, origin) {
 export function sameMessageView(view, other) {
     return !!other && other.id === view.id && other.isUser === view.isUser && other.name === view.name
         && other.text === view.text && other.ts === view.ts && other.replyTo === view.replyTo
-        && JSON.stringify(other.images) === JSON.stringify(view.images);
+        && JSON.stringify(other.images) === JSON.stringify(view.images)
+        && JSON.stringify(other.fileNames) === JSON.stringify(view.fileNames)
+        && other.photo?.state === view.photo?.state && other.photo?.prompt === view.photo?.prompt;
 }

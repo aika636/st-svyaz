@@ -7,6 +7,7 @@ const NUMBER_FIELDS = {
     historyLength: 'svz_history_length',
     summaryEvery: 'svz_summary_every',
     maxTokens: 'svz_max_tokens',
+    photosPerDay: 'svz_photos_per_day',
     replyWait: 'svz_reply_wait',
 };
 
@@ -55,6 +56,9 @@ export async function mountSettingsPanel(onOpen, onDisable, onResetMemory) {
         const imageMode = wrap.querySelector('#svz_image_mode');
         imageMode.value = s.imageMode;
         imageMode.addEventListener('change', () => patchSettings({ imageMode: imageMode.value }));
+        const characterPhotos = wrap.querySelector('#svz_character_photos');
+        characterPhotos.checked = s.characterPhotos;
+        characterPhotos.addEventListener('change', () => patchSettings({ characterPhotos: characterPhotos.checked }));
         bindProfileSelect(wrap.querySelector('#svz_profile_id'));
         for (const [key, id] of Object.entries(NUMBER_FIELDS)) {
             const input = wrap.querySelector(`#${id}`);

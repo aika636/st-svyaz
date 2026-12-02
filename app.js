@@ -1,13 +1,14 @@
 import { createMessage, messageId, sameMessageView } from './core/message.js';
 import { buildPrompt, recentHistory } from './core/prompt.js';
 import { lastUnreadOutgoing, readUpTo } from './core/read.js';
-import { parseReply, replySchedule } from './core/reply.js';
+import { parseReplyParts, replySchedule } from './core/reply.js';
 import { newMessageId, openConversation, uploadImage } from './st/chatstore.js';
 import { SVYAZ_CHAT_WARNING } from './st/chat-guard.js';
 import { activeSvyazChat, isOpenInTavern, getCtx, getSettings, toast, fail, log } from './st/ctx.js';
 import { generateReply, ReplyError } from './st/generate.js';
 import { scheduleMemory } from './st/memory.js';
 import { preparePhotos } from './st/photos.js';
+import { completePhoto, isPhotoRunning, photoLimitFor, reservePhoto } from './st/character-photos.js';
 import { finishReply, playReply } from './ui/reply-playback.js';
 import { openScreen, getOpenScreen } from './ui/screen.js';
 
@@ -38,8 +39,13 @@ function replyIdentity(ctx, character, { userName, persona }) {
     return { card, userName, persona: substitute(persona) };
 }
 
-function showSaved(screen, { views }, hiddenIds) {
-    screen.syncMessages(views, hiddenIds);
+function displayView(view) {
+    if (view?.photo?.state !== 'pending' || isPhotoRunning(view.id)) return view;
+    return { ...view, photo: { ...view.photo, state: 'failed' } };
+}
+
+function showSaved(screen, { views }) {
+    screen.syncMessages(views.map(displayView), visibleConversation?.hiddenReplyIds);
     const readIds = readUpTo(views);
     for (const view of views) {
         screen.setState(view.id, view.state);
@@ -57,9 +63,73 @@ async function saveReply(conv, messages, { replyTo, positionalTarget }) {
         if (await conv.refresh().catch(() => false)) {
             const views = conv.views();
             const ids = new Set(views.map(view => view.id));
-            if (messages.every(message => ids.has(messageId(message)))) return { views };
+            const textMessages = messages.filter(message => !message.extra.svyazPhoto);
+            if (textMessages.every(message => ids.has(messageId(message)))
+                && messages.some(message => ids.has(messageId(message)))) return { views };
         }
         throw new ReplyError('не удалось сохранить ответ');
+    }
+}
+
+function showPhotoUpdate(conv) {
+    const screen = screenFor(conv);
+    if (screen) showSaved(screen, { views: conv.views() });
+}
+
+function endPhotoJob(conv, releasePhoto) {
+    try {
+        releasePhoto?.();
+        if (releasePhoto) showPhotoUpdate(conv);
+    } finally {
+        conv.release();
+    }
+}
+
+async function runPhoto(conv, message, releasePhoto) {
+    try {
+        await completePhoto(conv, message);
+    } finally {
+        endPhotoJob(conv, releasePhoto);
+    }
+}
+
+async function saveReplyWithPhoto(conv, messages, target, signal) {
+    const photo = messages.find(message => message.extra.svyazPhoto);
+    if (!photo) return saveReply(conv, messages, target);
+    const photoId = messageId(photo);
+    const releasePhoto = await reservePhoto(photoId);
+    let photoStarted = false;
+    try {
+        if (signal.aborted) return;
+        const batch = releasePhoto ? messages : messages.filter(message => message !== photo);
+        if (!batch.length) throw new ReplyError('пустой ответ');
+        const saved = await saveReply(conv, batch, target);
+        if (releasePhoto && saved?.views.some(view => view.id === photoId && view.photo?.state === 'pending')) {
+            const retained = conv.retain();
+            photoStarted = true;
+            void runPhoto(retained, photo, releasePhoto).catch(() => log('не удалось обновить состояние фото'));
+        }
+        return saved;
+    } finally {
+        if (!photoStarted) releasePhoto?.();
+    }
+}
+
+async function retryPhoto(conv, id) {
+    if (isPhotoRunning(id)) return;
+    const retained = conv.retain();
+    let releasePhoto;
+    try {
+        releasePhoto = await reservePhoto(id);
+        if (!releasePhoto) return toast('info', 'Фото уже генерируется.');
+        const pending = await retained.retryPhoto(id);
+        if (!pending) return toast('info', 'Фото недоступно для повтора или исчерпан лимит на сегодня.');
+        showPhotoUpdate(retained);
+        await completePhoto(retained, pending);
+    } catch {
+        toast('error', 'Не удалось повторить отправку фото.');
+    } finally {
+        endPhotoJob(retained, releasePhoto);
     }
 }
 
@@ -79,7 +149,10 @@ async function replyOnce(job, history, target) {
         historyWindow = historyWindow.map(view => captions.has(view.id) ? { ...view, caption: captions.get(view.id).caption } : view);
     }
     const { summary } = conv.memory();
+    const characterPhotos = await conv.hasPhotoSlot();
+    if (signal.aborted) return;
     const promptOptions = { card, userName, persona, historyWindow, imageMode: settings.imageMode,
+        characterPhotos,
         summary: settings.memoryEnabled && history.some(view => view.id === summary?.upToId) ? summary : undefined,
         extra: settings.extraPrompt };
     const prompt = buildPrompt(promptOptions);
@@ -92,15 +165,22 @@ async function replyOnce(job, history, target) {
         signal, photoPrompt,
     });
     if (text == null || signal.aborted) return;
-    const bubbles = parseReply(text, names);
+    const allowPhoto = Boolean(await photoLimitFor(conv));
+    if (signal.aborted) return;
+    const bubbles = parseReplyParts(text, { ...names, allowPhoto });
     if (!bubbles.length) throw new ReplyError('пустой ответ');
     const { typingAt, sendDates } = replySchedule(bubbles);
-    const messages = bubbles.map((text, index) => createMessage({
-        id: newMessageId(), isUser: false, name: card.name, text, now: sendDates[index], replyTo,
+    const messages = bubbles.map(({ text, photo }, index) => createMessage({
+        id: newMessageId(), isUser: false, name: card.name, text, photo, now: sendDates[index], replyTo,
     }));
     const outgoingBeforeSave = visibleConversation?.lastOutgoing;
-    const saved = await saveReply(conv, messages, target);
+    const saved = await saveReplyWithPhoto(conv, messages, target, signal);
+    if (!saved && signal.aborted) return;
     const screen = screenFor(conv);
+    if (saved?.photoSkipped) {
+        if (screen) showSaved(screen, saved);
+        throw new ReplyError('фото недоступно или исчерпан лимит на сегодня');
+    }
     if (!saved) {
         log('ответ пропущен: исходящее удалено или уже получило ответ');
         if (screen) showSaved(screen, { views: conv.views() });
@@ -114,9 +194,18 @@ async function replyOnce(job, history, target) {
         return;
     }
     const bubbleIds = new Set(messages.map(messageId));
-    const readIds = showSaved(screen, saved, bubbleIds);
+    const showing = visibleConversation;
+    showing.hiddenReplyIds = bubbleIds;
+    const readIds = showSaved(screen, saved);
     const bubblesToShow = saved.views.filter(view => bubbleIds.has(view.id));
-    await playReply(screen, bubblesToShow, { readIds, typingAt });
+    try {
+        await playReply(screen, bubblesToShow, {
+            readIds, typingAt,
+            getView: id => displayView(conv.views().find(view => view.id === id)),
+        });
+    } finally {
+        showing.hiddenReplyIds = undefined;
+    }
 }
 
 function scheduleReply(job) {
@@ -342,7 +431,7 @@ export async function openForCurrentCharacter() {
             conv.release();
             return toast('warning', SVYAZ_CHAT_WARNING);
         }
-        const views = conv.views();
+        const views = conv.views().map(displayView);
         const screen = openScreen({
             name: ch.name,
             avatarUrl: avatar ? `/thumbnail?type=avatar&file=${encodeURIComponent(avatar)}` : '',
@@ -356,6 +445,7 @@ export async function openForCurrentCharacter() {
                 onUserMessage(conv, ch, id, Date.now(), personaSnapshot(view), true);
             },
             onRetryOutgoing: retryOutgoing,
+            onRetryPhoto: id => retryPhoto(conv, id),
             onClose() {
                 if (visibleConversation?.key === conv.key) visibleConversation = undefined;
                 conv.release();

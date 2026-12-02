@@ -18,6 +18,8 @@ python3 -m http.server 8765 --bind 127.0.0.1
 
 «Ошибка ответа» добавляет исходящее со строкой «Повторить». В исходящем с рамкой рядом со временем видна кнопка «Повторить отправку». В превью обе кнопки меняют состояние сразу после нажатия, а «Повторить» запускает показ ответа.
 
+Флажок «Фото персонажа» открывает три примера рядом. «Повторить» переводит ошибку в «отправляет фото…», затем на том же месте появляется миниатюра. Нажатие на миниатюру открывает полноразмерное фото. В основном превью можно так же открыть обычное вложение.
+
 Превью и расширение используют `ui/reply-playback.js`. В нём `setRead` включает отметку у исходящего, `setTyping` переключает индикатор, `addMessage` добавляет пузырь. Закрытие экрана останавливает таймеры показа.
 
 Чтобы проверить отправку во время ответа, нажмите «Ответ персонажа», дождитесь первого пузыря и отправьте своё сообщение. Все оставшиеся пузыри сразу появятся перед ним.
@@ -37,8 +39,12 @@ div.svz-screen [role=dialog] [data-svz-scheme=dark|light]
 │  │  ├─ div.svz-day
 │  │  ├─ div.svz-msg [data-svz-id] (классы состояния ниже)
 │  │     └─ div.svz-bubble
-│  │        ├─ img.svz-img (0…n)
+│  │        ├─ button.svz-photo-thumb → img.svz-img (0…n у обычного сообщения)
+│  │        ├─ div.svz-photo-frame (у фото персонажа)
+│  │        │  ├─ button.svz-photo-thumb → img.svz-img (готово)
+│  │        │  └─ span.svz-photo-status [role=status] и button.svz-retry-photo (при ошибке)
 │  │        ├─ div.svz-text (если есть текст)
+│  │        ├─ div.svz-file-name (для каждого документа, добавленного через ST)
 │  │        └─ span.svz-time
 │  │           ├─ button.svz-retry-send [hidden] (показана у исходящего с ошибкой)
 │  │           └─ span.svz-read [hidden] (только у исходящих)
@@ -49,17 +55,20 @@ div.svz-screen [role=dialog] [data-svz-scheme=dark|light]
 ├─ div.svz-typing [hidden]
 │  ├─ span.svz-typing-dots → i, i, i
 │  └─ span.svz-typing-text
-└─ footer.svz-composer
-   ├─ div.svz-attach-preview [hidden]
-   │  ├─ img.svz-attach-img
-   │  └─ button.svz-attach-clear → span.svz-icon
-   ├─ div.svz-emoji-panel [hidden] → button.svz-emoji (символы)
-   ├─ div.svz-composer-row
-   │  ├─ button.svz-attach → span.svz-icon
-   │  ├─ textarea.svz-input
-   │  ├─ button.svz-emoji-btn → span.svz-icon
-   │  └─ button.svz-send → span.svz-icon
-   └─ input.svz-file [hidden]
+├─ footer.svz-composer
+│  ├─ div.svz-attach-preview [hidden]
+│  │  ├─ img.svz-attach-img
+│  │  └─ button.svz-attach-clear → span.svz-icon
+│  ├─ div.svz-emoji-panel [hidden] → button.svz-emoji (символы)
+│  ├─ div.svz-composer-row
+│  │  ├─ button.svz-attach → span.svz-icon
+│  │  ├─ textarea.svz-input
+│  │  ├─ button.svz-emoji-btn → span.svz-icon
+│  │  └─ button.svz-send → span.svz-icon
+│  └─ input.svz-file [hidden]
+└─ dialog.svz-photo-viewer
+   ├─ img.svz-photo-full
+   └─ button.svz-photo-close → span.svz-icon
 ```
 
 ## Состояния и селекторы
@@ -70,8 +79,12 @@ div.svz-screen [role=dialog] [data-svz-scheme=dark|light]
 | `.svz-msg--first`, `.svz-msg--last` | Начало и конец серии сообщений одной стороны. Одиночное получает оба класса, середина серии — ни одного. Разделитель дня обрывает серию. |
 | `.svz-msg--has-image`, `.svz-msg--only-image` | Есть картинка, есть картинка без текста. Например, у `.svz-msg--only-image .svz-bubble` можно сделать прозрачный фон. |
 | `.svz-msg--pending`, `.svz-msg--failed` | Сообщение сохраняется или сохранение завершилось ошибкой. При подтверждении записи состояние снимается. |
-| `.svz-retry`, `.svz-retry-text`, `.svz-retry-button` | Строка после исходящего при сбое ответа, её текст и кнопка. Строка убирается на повторе, при новом исходящем и при получении ответа. |
+| `.svz-retry`, `.svz-retry-text`, `.svz-retry-button` | Строка после исходящего при сбое ответа, её текст и кнопка. Появляется и при исчерпанной квоте для ответа из одного фото. Строка убирается на повторе, при новом исходящем и при получении ответа. |
 | `.svz-retry-send` | Кнопка рядом со временем исходящего в состоянии `failed`. |
+| `.svz-photo--pending`, `.svz-photo--done`, `.svz-photo--failed` | Состояния пузыря фото персонажа. Ширина и высота кадра общие для всех трёх. При добавлении текста или вложений в заглушку через ST показывается обычный пузырь. |
+| `.svz-photo-frame`, `.svz-photo-status`, `.svz-retry-photo` | Кадр, текст ожидания или ошибки, кнопка «Повторить» высотой от 44 px. |
+| `.svz-photo-thumb`, `.svz-photo-viewer`, `.svz-photo-full`, `.svz-photo-close` | Кнопка с миниатюрой, окно просмотра, полноразмерное фото, кнопка закрытия. Общие для фото персонажа и пользователя. |
+| `.svz-file-name` | Имя документа из ST в обычном пузыре. |
 | `.svz-settings .checkbox_label` | Строка флажка с касанием по всей подписи. Высота от 44 px, содержимое выровнено по центру. |
 | `.svz-reset-memory` | Кнопка сброса памяти в панели настроек. |
 | `.svz-read:not([hidden])` | Отметка о прочтении у исходящего сообщения. |
@@ -101,6 +114,7 @@ div.svz-screen [role=dialog] [data-svz-scheme=dark|light]
 | `--svz-radius-bubble`, `--svz-radius-input`, `--svz-radius-avatar`, `--svz-radius-control` | Радиус пузыря и картинки в нём, поля ввода и миниатюры вложения, аватара, кнопок соответственно. |
 | `--svz-avatar-size` | Ширина и высота аватара. |
 | `--svz-attachment-size` | Желаемая ширина и высота миниатюры вложения. `style.css` ограничивает её по ширине панели и высоте видимой области. |
+| `--svz-photo-width`, `--svz-photo-height` | Ширина и высота кадра фото персонажа, по умолчанию 184 × 112 px. |
 | `--svz-bubble-max-width` | Максимальная ширина пузыря относительно ленты. |
 | `--svz-feed-padding`, `--svz-bubble-padding` | Внутренние отступы ленты и пузыря. |
 | `--svz-message-gap`, `--svz-series-gap` | Отступ внутри серии и между сериями. Отступы вокруг даты заданы в `.svz-day`. |

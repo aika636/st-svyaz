@@ -66,8 +66,18 @@ function sampleMessages() {
     ];
 }
 
+function samplePhotos() {
+    return [
+        { id: 'photos-text', ts: dateAt(0, 9, 45), isUser: true, text: 'Покажешь вид с моста?' },
+        { id: 'photo-pending', ts: dateAt(0, 9, 46), photo: { state: 'pending' } },
+        { id: 'photo-done', ts: dateAt(0, 9, 47), photo: { state: 'done' }, images: [LANDSCAPE] },
+        { id: 'photo-failed', ts: dateAt(0, 9, 48), photo: { state: 'failed' } },
+    ];
+}
+
 const theme = document.getElementById('svz-preview-theme');
 const empty = document.getElementById('svz-preview-empty');
+const photos = document.getElementById('svz-preview-photos');
 const typing = document.getElementById('svz-preview-typing');
 const reopenButton = document.getElementById('svz-preview-reopen');
 const replyButton = document.getElementById('svz-preview-reply');
@@ -85,7 +95,9 @@ function openChat() {
     for (const [name, value] of Object.entries(THEMES[theme.value])) {
         document.documentElement.style.setProperty(`--SmartTheme${name}`, value);
     }
-    const views = empty.checked ? [] : sampleMessages();
+    let views = [];
+    if (photos.checked) views = samplePhotos();
+    else if (!empty.checked) views = sampleMessages();
     unreadIds.clear();
     screen = openScreen({
         name: 'Аня',
@@ -107,6 +119,16 @@ function openChat() {
         onRetryOutgoing(id, chat) {
             chat.setState(id);
         },
+        onRetryPhoto(id, chat) {
+            function changePhoto(state, images = []) {
+                views = views.map(view => view.id === id ? { ...view, photo: { state }, images } : view);
+                chat.syncMessages(views);
+            }
+            changePhoto('pending');
+            setTimeout(() => {
+                if (chat.isOpen()) changePhoto('done', [LANDSCAPE]);
+            }, 1200);
+        },
         onClose() {
             screen = undefined;
             reopenButton.hidden = false;
@@ -119,6 +141,7 @@ function openChat() {
     screen.setState('pending', 'pending');
     screen.setState('failed', 'failed');
     screen.setRead('emoji', true);
+    screen.setRead('photos-text', true);
     screen.setRead('agree', true);
     reopenButton.hidden = true;
     showTyping();
@@ -181,6 +204,10 @@ async function showReply() {
 
 theme.addEventListener('change', resetChat);
 empty.addEventListener('change', resetChat);
+photos.addEventListener('change', () => {
+    if (photos.checked) typing.checked = false;
+    resetChat();
+});
 typing.addEventListener('change', showTyping);
 reopenButton.addEventListener('click', openChat);
 replyButton.addEventListener('click', showReply);

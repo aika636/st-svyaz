@@ -22,7 +22,8 @@ export function buildSummaryPrompt(views, summary) {
     const transcript = views.map(view => {
         const role = view.isUser ? 'Пользователь' : 'Персонаж';
         const name = view.name?.trim().slice(0, nameLimit);
-        const photo = view.images?.length ? ' [фото]' : '';
+        const characterPhoto = !view.isUser && view.photo?.state === 'done' ? view.photo.prompt : '';
+        const photo = characterPhoto ? ` [фото: ${characterPhoto}]` : view.images?.length ? ' [фото]' : '';
         const line = `${role}${name ? ` (${name})` : ''}:${photo} ${view.text ?? ''}`;
         return line.slice(0, perMessage);
     }).join('\n');

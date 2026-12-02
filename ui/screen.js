@@ -2,6 +2,7 @@ import { formatTime, dayLabel, dayKey } from '../core/time.js';
 import { EMOJI } from '../core/emoji.js';
 import { messageSeries } from '../core/series.js';
 import { colorScheme } from '../core/color.js';
+import { sameMessageView } from '../core/message.js';
 
 const OWN = 'data-svz-own';
 const FOLLOW_END_PX = 80;
@@ -53,7 +54,7 @@ function goBack() {
     try { history.back(); } catch { onBack(); }
 }
 
-// opts: { name, avatarUrl, views, enterSends, status, onSend(draft, api), onRetry(id, api), onRetryOutgoing(id, api), onClose() }
+// opts: { name, avatarUrl, views, enterSends, status, onSend(draft, api), onRetry(id, api), onRetryOutgoing(id, api), onRetryPhoto(id, api), onClose() }
 // draft: { text, file }. Возвращает api экрана; повторный вызов закрывает предыдущий экран.
 export function openScreen(opts) {
     current?.close(true);
@@ -102,9 +103,16 @@ export function openScreen(opts) {
     row.append(attachBtn, input, emojiBtn, sendBtn);
     composer.append(preview, emojiPanel, row, file);
 
+    const photoViewer = el('dialog', 'svz-photo-viewer', { 'aria-label': 'Фото' });
+    const fullPhoto = el('img', 'svz-photo-full', { alt: 'Фото из переписки' });
+    const closePhoto = button('svz-photo-close', 'Закрыть фото');
+    closePhoto.addEventListener('click', () => photoViewer.close());
+    photoViewer.addEventListener('close', () => fullPhoto.removeAttribute('src'));
+    photoViewer.append(fullPhoto, closePhoto);
+
     const body = el('div', 'svz-body');
     body.append(feed, jump);
-    root.append(header, body, typing, composer);
+    root.append(header, body, typing, composer, photoViewer);
     feed.append(empty);
 
     const byId = new Map();
@@ -172,50 +180,97 @@ export function openScreen(opts) {
         feed.append(element);
     }
 
-    function addMessage(v, state) {
-        if (root.isConnected) onScroll();
-        empty.hidden = true;
-        const m = el('div', `svz-msg ${v.isUser ? 'svz-msg--out' : 'svz-msg--in'}`);
-        const id = String(v.id);
-        m.dataset.svzId = id;
+    function photoThumbnail(url) {
+        const control = el('button', 'svz-photo-thumb', { type: 'button', 'aria-label': 'Открыть фото' });
+        const img = el('img', 'svz-img', { src: url, alt: '', loading: 'lazy' });
+        img.addEventListener('load', keepFeedPosition);
+        control.append(img);
+        control.addEventListener('click', () => {
+            fullPhoto.src = url;
+            photoViewer.showModal();
+        });
+        return control;
+    }
+
+    function photoFrame(view, images) {
+        const frame = el('div', 'svz-photo-frame');
+        if (view.photo.state === 'done' && images.length) {
+            frame.append(photoThumbnail(images[0]));
+            return frame;
+        }
+        const status = el('span', 'svz-photo-status', { role: 'status' });
+        const pending = view.photo.state === 'pending';
+        status.textContent = pending ? 'отправляет фото…' : 'Фото не загрузилось';
+        frame.append(status);
+        if (!pending && opts.onRetryPhoto && view.photo.state === 'failed') {
+            const retry = button('svz-retry-photo', 'Повторить отправку фото', 'Повторить');
+            retry.addEventListener('click', () => opts.onRetryPhoto(view.id, api));
+            frame.append(retry);
+        }
+        return frame;
+    }
+
+    function messageRow(view) {
+        const element = el('div', `svz-msg ${view.isUser ? 'svz-msg--out' : 'svz-msg--in'}`);
+        const id = String(view.id);
+        element.dataset.svzId = id;
 
         const bubble = el('div', 'svz-bubble');
-        const images = [...(v.images ?? [])];
-        if (v.previewFile) {
-            const url = URL.createObjectURL(v.previewFile);
+        const images = [...(view.images ?? [])];
+        if (view.previewFile) {
+            const url = URL.createObjectURL(view.previewFile);
             blobUrls.push(url);
             images.push(url);
         }
-        m.classList.toggle('svz-msg--has-image', images.length > 0);
-        m.classList.toggle('svz-msg--only-image', images.length > 0 && !v.text?.trim());
-        for (const url of images) {
-            const img = el('img', 'svz-img', { src: url, alt: '', loading: 'lazy' });
-            img.addEventListener('load', keepFeedPosition);
-            bubble.append(img);
+        const hasPhoto = Boolean(view.photo) || images.length > 0;
+        element.classList.toggle('svz-msg--has-image', hasPhoto);
+        element.classList.toggle('svz-msg--only-image', hasPhoto && !view.text?.trim() && !view.fileNames?.length);
+        if (view.photo) {
+            element.classList.add(`svz-photo--${view.photo.state}`);
+            bubble.append(photoFrame(view, images));
+        } else {
+            for (const url of images) bubble.append(photoThumbnail(url));
         }
-        if (v.text) { const t = el('div', 'svz-text'); t.textContent = v.text; bubble.append(t); }
-        const time = el('span', 'svz-time'); time.textContent = formatTime(v.ts);
+        if (view.text) {
+            const text = el('div', 'svz-text');
+            text.textContent = view.text;
+            bubble.append(text);
+        }
+        for (const name of view.fileNames ?? []) {
+            const fileName = el('div', 'svz-file-name');
+            fileName.textContent = name;
+            bubble.append(fileName);
+        }
+        const time = el('span', 'svz-time');
+        time.textContent = formatTime(view.ts);
         let retryOutgoing;
-        if (v.isUser) {
+        if (view.isUser) {
             const read = el('span', 'svz-read', { role: 'img', 'aria-label': 'Прочитано', title: 'Прочитано' });
             read.textContent = '✓✓';
             read.hidden = true;
             time.append(read);
             if (opts.onRetryOutgoing) {
                 retryOutgoing = button('svz-retry-send', 'Повторить отправку', 'Повторить отправку');
-                retryOutgoing.addEventListener('click', () => opts.onRetryOutgoing(v.id, api));
+                retryOutgoing.addEventListener('click', () => opts.onRetryOutgoing(view.id, api));
                 time.prepend(retryOutgoing);
             }
         }
         bubble.append(time);
-        m.append(bubble);
-        const row = { view: v, element: m, retryOutgoing };
+        element.append(bubble);
+        const row = { view, element, retryOutgoing };
         byId.set(id, row);
+        return row;
+    }
+
+    function addMessage(view, state) {
+        if (root.isConnected) onScroll();
+        empty.hidden = true;
+        const row = messageRow(view);
         displayed.push(row);
         appendRow(row);
-        setState(id, state);
+        setState(view.id, state);
         if (root.isConnected) keepFeedPosition();
-        return m;
+        return row.element;
     }
 
     function syncMessages(views, hiddenIds) {
@@ -225,11 +280,14 @@ export function openScreen(opts) {
                 if (hiddenIds?.has(view.id)) continue;
                 addMessage(view, view.state);
             }
-            ordered.push(byId.get(String(view.id)));
+            const row = byId.get(String(view.id));
+            const hasMediaState = view.photo || row.view.photo || view.fileNames?.length || row.view.fileNames?.length;
+            ordered.push(hasMediaState && !sameMessageView(row.view, view) ? messageRow(view) : row);
         }
         const inFile = new Set(ordered);
         for (const row of displayed) {
             if (inFile.has(row)) continue;
+            if (row !== byId.get(String(row.view.id))) continue;
             if (row.state === 'pending' || row.state === 'failed') ordered.push(row);
             else byId.delete(String(row.view.id));
         }
@@ -344,6 +402,11 @@ export function openScreen(opts) {
     const onKey = e => {
         if (e.key !== 'Escape') return;
         e.stopPropagation();
+        if (photoViewer.open) {
+            e.preventDefault();
+            photoViewer.close();
+            return;
+        }
         if (!emojiPanel.hidden) emojiPanel.hidden = true; else close();
     };
     document.addEventListener('keydown', onKey, true);

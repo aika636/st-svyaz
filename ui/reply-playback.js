@@ -20,28 +20,34 @@ export function finishReply(screen) {
     reply.interrupt.abort();
     screen.setTyping(false);
     for (const view of reply.bubbles) {
-        if (!screen.hasMessage(view.id)) screen.addMessage(view);
+        if (!screen.hasMessage(view.id)) {
+            const current = reply.getView(view.id);
+            if (current) screen.addMessage(current);
+        }
     }
 }
 
-export async function playReply(screen, views, { readIds, typingAt }) {
+export async function playReply(screen, views, { readIds, typingAt, getView = id => views.find(view => view.id === id) }) {
     if (screen.signal.aborted) return;
     for (const id of readIds) screen.setRead(id, true);
     const bubbles = views.filter(view => !screen.hasMessage(view.id));
     if (!bubbles.length) return;
     const interrupt = new AbortController();
     const signal = AbortSignal.any([screen.signal, interrupt.signal]);
-    playing.set(screen, { bubbles, interrupt });
+    playing.set(screen, { bubbles, interrupt, getView });
     let nextTypingAt = typingAt;
     try {
         for (const view of bubbles) {
             await waitUntil(Math.min(nextTypingAt, view.ts), signal);
             if (signal.aborted) return;
-            screen.setTyping(true);
+            if (!getView(view.id)) continue;
+            if (view.photo) screen.setTyping(true, 'отправляет фото…');
+            else screen.setTyping(true);
             await waitUntil(view.ts, signal);
             if (signal.aborted) return;
             screen.setTyping(false);
-            screen.addMessage(view);
+            const current = getView(view.id);
+            if (current && !screen.hasMessage(view.id)) screen.addMessage(current);
             nextTypingAt = Date.now() + PAUSE_AFTER_BUBBLE_MS;
         }
     } finally {
