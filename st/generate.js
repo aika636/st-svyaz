@@ -40,12 +40,13 @@ export function getReplyProfile(ctx, profileId, service = profileService(ctx)) {
     return profile;
 }
 
-async function requestProfile(profileId, messages, maxTokens, { signal, photoPrompt, beforeRequest, onRequestStart }) {
+async function requestProfile(profileId, buildRequest, maxTokens, { signal, beforeRequest, onRequestStart }) {
     if (beforeRequest && !await beforeRequest()) return CANCELLED;
     const ctx = getCtx();
     if (signal?.aborted || !getSettings(ctx).enabled) return CANCELLED;
     const service = profileService(ctx);
     const profile = getReplyProfile(ctx, profileId, service);
+    let { messages, photoPrompt } = buildRequest();
     if (photoPrompt?.allowsImages(ctx, profile)) messages = photoPrompt.messages;
     onRequestStart?.();
     const response = await service.sendRequest(profileId, messages, maxTokens, {
@@ -130,7 +131,7 @@ function prepareRawPrompt(ctx, prompt, { api, prepared, charName, userName, phot
     };
 }
 
-async function sendRaw(messages, maxTokens, { charName, userName, conversation, signal, quiet, photoPrompt,
+async function sendRaw(buildRequest, maxTokens, { charName, userName, conversation, signal, quiet,
     beforeRequest, onRequestStart }, prepared) {
     if (beforeRequest && !await beforeRequest()) return CANCELLED;
     const ctx = getCtx();
@@ -140,6 +141,7 @@ async function sendRaw(messages, maxTokens, { charName, userName, conversation, 
     if (!ctx.generateRawData || !ctx.extractMessageFromData) throw new ReplyError('генерация недоступна');
     const api = ctx.mainApi;
     const isChat = api === 'openai';
+    const { messages, photoPrompt } = buildRequest();
     const prompt = messages.map(message => {
         const copy = { ...message };
         if (Array.isArray(copy.content)) {
@@ -160,13 +162,13 @@ async function sendRaw(messages, maxTokens, { charName, userName, conversation, 
     }
 }
 
-async function requestRaw(messages, maxTokens, options) {
+async function requestRaw(buildRequest, maxTokens, options) {
     const previous = rawPreparation;
     let prepared;
     rawPreparation = new Promise(resolve => { prepared = resolve; });
     try {
         await previous;
-        return await sendRaw(messages, maxTokens, options, prepared);
+        return await sendRaw(buildRequest, maxTokens, options, prepared);
     } finally {
         prepared();
     }
@@ -187,17 +189,18 @@ async function requestQuietChat(messages, maxTokens, { charName, userName, conve
     return response?.content;
 }
 
-export async function generateReply(messages, { profileId, maxTokens, charName, userName, conversation,
+export async function generateReply(prompt, { profileId, maxTokens, charName, userName, conversation,
     signal, quiet = false, photoPrompt, beforeRequest, onRequestStart }) {
     let text;
     try {
         const ctx = getCtx();
-        const options = { charName, userName, conversation, signal, quiet, photoPrompt, beforeRequest, onRequestStart };
+        const options = { charName, userName, conversation, signal, quiet, beforeRequest, onRequestStart };
+        const buildRequest = typeof prompt === 'function' ? prompt : () => ({ messages: prompt, photoPrompt });
         if (quiet && !getSettings(ctx).memoryEnabled) return null;
         if (conversation && isOpenInTavern(conversation, ctx)) throw new ReplyError('файл открыт в обычном чате SillyTavern');
-        if (profileId) text = await requestProfile(profileId, messages, maxTokens, options);
-        else if (quiet && ctx.mainApi === 'openai') text = await requestQuietChat(messages, maxTokens, options);
-        else text = await requestRaw(messages, maxTokens, options);
+        if (profileId) text = await requestProfile(profileId, buildRequest, maxTokens, options);
+        else if (quiet && ctx.mainApi === 'openai') text = await requestQuietChat(buildRequest().messages, maxTokens, options);
+        else text = await requestRaw(buildRequest, maxTokens, options);
     } catch (error) {
         if (error instanceof ReplyError) throw error;
         if (error?.message === 'No message generated') throw new ReplyError(EMPTY_REPLY);

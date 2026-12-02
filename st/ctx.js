@@ -4,10 +4,11 @@ import { isSvyazFileName } from '../core/chatfile.js';
 import { accountKey, checkProactiveAccount } from './account.js';
 
 export const MODULE = 'Svyaz';
+const MOOD_SETTINGS = ['moodStrength', 'moodDecayHours'];
 const SHARED_SETTINGS = ['enabled', 'proactiveEnabled', 'proactiveChars', 'activeFrom', 'activeTo', 'gapMin',
     'gapMax', 'silenceHours', 'proactivePerDay', 'maxUnanswered', 'catchUp', 'notifications', 'profileId', 'imageMode',
-    'historyLength', 'maxTokens', 'memoryEnabled', 'summaryEvery', 'characterPhotos', 'photosPerDay'];
-const REQUEST_SETTINGS = [...SHARED_SETTINGS.filter(key => key !== 'notifications'), 'extraPrompt'];
+    'historyLength', 'maxTokens', 'memoryEnabled', 'summaryEvery', 'characterPhotos', 'photosPerDay', ...MOOD_SETTINGS];
+const REQUEST_SETTINGS = [...SHARED_SETTINGS.filter(key => key !== 'notifications' && !MOOD_SETTINGS.includes(key)), 'extraPrompt'];
 const PENDING_SETTINGS = [...SHARED_SETTINGS, 'extraPrompt'];
 const VOICE_SETTINGS = ['voiceEnabled', 'ttsBaseUrl', 'ttsKey', 'ttsKeyBaseUrl', 'ttsModel', 'voicePerDay', 'defaultVoice', 'voices'];
 const VOICE_REVISION_KEY = 'svyaz-voice-settings-revision';
@@ -186,7 +187,7 @@ export async function refreshVoiceSettings() {
 export async function refreshProactiveSettings() {
     const saved = await readSavedSettings();
     const patch = {
-        ...Object.fromEntries(REQUEST_SETTINGS.map(key => [key, saved[key]])),
+        ...Object.fromEntries([...REQUEST_SETTINGS, ...MOOD_SETTINGS].map(key => [key, saved[key]])),
         ...savedVoicePatch(saved),
         ...pendingSettingsPatch(saved),
     };

@@ -92,7 +92,7 @@ function appendContent(messages, role, text, images) {
 
 export function buildPrompt({ card = {}, userName, persona, history = [], now = Date.now(),
     extra = '', historyLimit = DEFAULTS.historyLength, historyWindow = recentHistory(history, historyLimit),
-    summary, imageMode = DEFAULTS.imageMode, inlineImages, characterPhotos = false, characterVoice = false, proactive }) {
+    summary, mood, imageMode = DEFAULTS.imageMode, inlineImages, characterPhotos = false, characterVoice = false, proactive }) {
     const date = new Date(now);
     const today = date.toLocaleDateString('ru-RU', { ...DATE_OPTIONS, weekday: 'long' });
     const system = [
@@ -101,6 +101,7 @@ export function buildPrompt({ card = {}, userName, persona, history = [], now = 
         field('Личность', card.personality),
         field('Сценарий', card.scenario),
         field('Примеры диалогов', card.mesExamples),
+        field('Текущее состояние персонажа', mood),
         field('Имя собеседника', userName),
         field('Описание собеседника', persona),
         MESSENGER_RULES,

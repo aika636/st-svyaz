@@ -128,7 +128,42 @@ function bindProfileSelect(select) {
     }
 }
 
-export async function mountSettingsPanel(onOpen, onResetMemory) {
+function bindMood(wrap, onReconcile) {
+    const strength = wrap.querySelector('#svz_mood_strength');
+    const decay = wrap.querySelector('#svz_mood_decay_hours');
+    const reconcile = wrap.querySelector('#svz_reconcile_current');
+    decay.min = LIMITS.moodDecayHours.min;
+    decay.max = LIMITS.moodDecayHours.max;
+    let saving = false;
+
+    function refresh(settings = getSettings()) {
+        strength.value = settings.moodStrength;
+        if (document.activeElement !== decay) decay.value = settings.moodDecayHours;
+        reconcile.disabled = saving || !onReconcile || !currentAvatar();
+    }
+
+    strength.addEventListener('change', () => patchSettings({ moodStrength: Number(strength.value) }));
+    decay.addEventListener('change', () => {
+        decay.value = patchSettings({ moodDecayHours: decay.valueAsNumber }).moodDecayHours;
+    });
+    reconcile.addEventListener('click', async () => {
+        saving = true;
+        refresh();
+        try {
+            await onReconcile?.();
+        } finally {
+            saving = false;
+            refresh();
+        }
+    });
+    const ctx = getCtx();
+    const chatChanged = getEventTypes(ctx).CHAT_CHANGED;
+    if (chatChanged) ctx.eventSource?.on(chatChanged, () => refresh());
+    onSettingsChanged(refresh);
+    refresh();
+}
+
+export async function mountSettingsPanel(onOpen, onResetMemory, onReconcile) {
     const host = document.getElementById('extensions_settings');
     if (!host || host.querySelector('.svz-settings')) return;
     try {
@@ -155,6 +190,7 @@ export async function mountSettingsPanel(onOpen, onResetMemory) {
         characterPhotos.addEventListener('change', () => patchSettings({ characterPhotos: characterPhotos.checked }));
         bindProfileSelect(wrap.querySelector('#svz_profile_id'));
         bindProactive(wrap);
+        bindMood(wrap, onReconcile);
         bindVoiceSettings(wrap, currentAvatar);
         for (const [key, id] of Object.entries(NUMBER_FIELDS)) {
             const input = wrap.querySelector(`#${id}`);

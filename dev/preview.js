@@ -2,8 +2,11 @@ import { openScreen } from '../ui/screen.js';
 import { finishReply, playReply } from '../ui/reply-playback.js';
 import { replySchedule } from '../core/reply.js';
 import { showProactiveToast } from '../ui/proactive-notice.js';
+import { DEFAULTS } from '../core/settings.js';
+import { mountSettingsPanel } from '../ui/settings-panel.js';
 
 const REPLY = ['Хорошо, я уже у моста', 'Заняла место у воды 🌿', 'Жду тебя!'];
+const moodPreview = new URLSearchParams(location.search).get('mood');
 
 const THEMES = {
     dark: {
@@ -150,6 +153,7 @@ function openChat() {
                 if (chat.isOpen()) changePhoto('done', [LANDSCAPE]);
             }, 1200);
         },
+        onReconcile: moodPreview === 'chat' ? chat => chat.setMood(undefined, DEFAULTS) : undefined,
         onClose() {
             screen = undefined;
             reopenButton.hidden = false;
@@ -164,6 +168,7 @@ function openChat() {
     screen.setRead('emoji', true);
     screen.setRead('photos-text', true);
     screen.setRead('agree', true);
+    if (moodPreview === 'chat') screen.setMood({ mood: -1, jealousy: 1, updatedAt: Date.now() }, DEFAULTS);
     reopenButton.hidden = true;
     showTyping();
 }
@@ -255,4 +260,22 @@ document.getElementById('svz-preview-proactive').addEventListener('click', () =>
     showProactiveToast('Аня', 'На набережной сегодня пахнет сиренью.', openChat, previewToaster);
 });
 
-openChat();
+if (moodPreview === 'settings') {
+    const host = document.getElementById('extensions_settings');
+    const context = {
+        extensionSettings: {},
+        characters: [{ name: 'Аня', avatar: 'anya.png' }],
+        characterId: 0,
+        saveSettingsDebounced() {},
+    };
+    const feedback = document.createElement('p');
+    feedback.setAttribute('role', 'status');
+    window.SillyTavern = { getContext: () => context };
+    document.querySelector('.svz-preview').hidden = true;
+    await mountSettingsPanel(() => {}, () => {}, () => { feedback.textContent = 'Вы помирились.'; });
+    host.append(feedback);
+    host.hidden = false;
+} else {
+    if (moodPreview === 'chat') document.querySelector('.svz-preview').hidden = true;
+    openChat();
+}

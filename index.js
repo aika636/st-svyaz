@@ -1,9 +1,10 @@
 import { getCtx, getEventTypes, getSettings, onSettingsChanged, syncSettingsBetweenTabs, log, warn, fail } from './st/ctx.js';
-import { cancelPendingReplies, openForCurrentCharacter, resetCurrentMemory } from './app.js';
+import { cancelPendingReplies, openForCurrentCharacter, reconcileCurrentCharacter, refreshVisibleMood, resetCurrentMemory } from './app.js';
 import { mountSettingsPanel } from './ui/settings-panel.js';
 import { protectActiveChat, stopWatchingActiveChat } from './st/chat-guard.js';
 import { pokeCurrentCharacter, startProactive } from './st/proactive.js';
 import { initAccount } from './st/account.js';
+import { watchMoodActivity } from './st/mood.js';
 
 const WAND_ID = 'svz_wand_item';
 let ready = false;
@@ -58,10 +59,12 @@ async function init() {
         addSlash();
         onSettingsChanged(settings => {
             if (!settings.enabled) cancelPendingReplies();
+            refreshVisibleMood();
         });
         syncSettingsBetweenTabs();
+        watchMoodActivity();
         startProactive();
-        mountSettingsPanel(openForCurrentCharacter, resetCurrentMemory);
+        mountSettingsPanel(openForCurrentCharacter, resetCurrentMemory, reconcileCurrentCharacter);
         log('готово');
     } catch (e) {
         fail('ошибка инициализации', e);

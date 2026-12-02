@@ -42,10 +42,34 @@
             color: white;
             font: 14px/1.4 system-ui, sans-serif;
         }
+        .svz-preview-mood-home {
+            box-sizing: border-box;
+            min-height: 100dvh;
+            padding: 8px 12px;
+            background: #edf0f3;
+            color: #252d37;
+            font: 16px/1.35 system-ui, sans-serif;
+        }
+        .svz-preview-mood-home .inline-drawer-toggle,
+        .svz-preview-mood-home .inline-drawer-content > :not(.svz-mood-settings) { display: none; }
+        .svz-preview-mood-home .svz-mood-settings {
+            background: white;
+            border: 1px solid #b8c2ce;
+            border-radius: 8px;
+        }
+        .svz-preview-mood-home :is(.text_pole, .menu_button) {
+            border: 1px solid #aebaca;
+            border-radius: 6px;
+            padding: 6px 8px;
+            color: inherit;
+            font: inherit;
+        }
+        .svz-preview-mood-home .menu_button { background: #dce9f7; }
     </style>
     <script type="module" src="./preview.js"></script>
 </head>
 <body>
+    <main id="extensions_settings" class="svz-preview-mood-home" hidden></main>
     <details class="svz-preview" data-svz-own>
         <summary>Превью</summary>
         <div class="svz-preview-controls">

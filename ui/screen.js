@@ -3,6 +3,7 @@ import { EMOJI } from '../core/emoji.js';
 import { messageSeries } from '../core/series.js';
 import { colorScheme } from '../core/color.js';
 import { sameMessageView } from '../core/message.js';
+import { decayMood } from '../core/mood.js';
 
 import { formatAudioDuration, playVoiceAudio, stopVoiceAudio } from './voice-player.js';
 
@@ -10,6 +11,7 @@ const OWN = 'data-svz-own';
 const FOLLOW_END_PX = 80;
 const VOICE_WAVE_HEIGHTS = [9, 15, 21, 12, 17, 26, 19, 9, 13];
 const VOICE_WAVE_BARS = 18;
+const MOOD_REFRESH_MS = 60_000;
 
 function el(tag, cls, attrs) {
     const n = document.createElement(tag);
@@ -70,9 +72,23 @@ export function openScreen(opts) {
     if (opts.avatarUrl) avatar.src = opts.avatarUrl;
     const title = el('div', 'svz-title');
     const nameEl = el('div', 'svz-name'); nameEl.textContent = opts.name;
-    const statusEl = el('div', 'svz-status');
+    const statusEl = el('div', 'svz-status svz-presence');
+    const statusText = el('span', 'svz-status-text');
+    const moodIndicator = el('span', 'svz-mood-indicator', { role: 'img' });
+    moodIndicator.hidden = true;
+    const reconcile = button('svz-reconcile', 'Помириться', 'Помириться');
+    reconcile.hidden = true;
+    reconcile.addEventListener('click', async () => {
+        reconcile.disabled = true;
+        try {
+            await opts.onReconcile?.(api);
+        } finally {
+            reconcile.disabled = false;
+        }
+    });
+    statusEl.append(statusText, moodIndicator);
     title.append(nameEl, statusEl);
-    header.append(back, avatar, title);
+    header.append(back, avatar, title, reconcile);
 
     const feed = el('main', 'svz-feed');
     const empty = el('div', 'svz-empty'); empty.textContent = 'Сообщений пока нет';
@@ -131,6 +147,7 @@ export function openScreen(opts) {
     let followsEnd = true;
     let previousScroll;
     let presenceTimer;
+    let moodTimer;
     let replyPlaying = false;
     const voiceMetadata = globalThis.IntersectionObserver ? new IntersectionObserver(entries => {
         for (const { target, isIntersecting } of entries) {
@@ -142,6 +159,30 @@ export function openScreen(opts) {
         }
     }, { root: feed }) : null;
 
+    function setMood(state, settings) {
+        clearTimeout(moodTimer);
+        const { moodStrength, moodDecayHours, enabled } = settings;
+        const { mood, jealousy } = decayMood(state, Date.now(), moodDecayHours, enabled ? moodStrength : 0);
+        reconcile.hidden = !opts.onReconcile || (mood >= 0 && !jealousy);
+        moodIndicator.hidden = !mood && !jealousy;
+        statusEl.hidden = statusText.hidden && moodIndicator.hidden;
+        if (moodIndicator.hidden) {
+            moodIndicator.textContent = '';
+            return;
+        }
+        if (jealousy) {
+            moodIndicator.textContent = '😒';
+            moodIndicator.setAttribute('aria-label', 'Персонаж ревнует');
+        } else if (mood < 0) {
+            moodIndicator.textContent = '🙁';
+            moodIndicator.setAttribute('aria-label', 'Персонаж обиделся');
+        } else {
+            moodIndicator.textContent = '🙂';
+            moodIndicator.setAttribute('aria-label', 'Персонаж в хорошем настроении');
+        }
+        moodTimer = setTimeout(() => setMood(state, settings), MOOD_REFRESH_MS);
+    }
+
     function updatePresence() {
         clearTimeout(presenceTimer);
         const now = Date.now();
@@ -149,8 +190,9 @@ export function openScreen(opts) {
             !view.isUser && view.ts != null ? Math.max(latest ?? view.ts, view.ts) : latest, null);
         const playing = replyPlaying || !typing.hidden;
         const status = presenceStatus(lastCharAt, { now, playing });
-        statusEl.textContent = status;
-        statusEl.hidden = !status;
+        statusText.textContent = status;
+        statusText.hidden = !status;
+        statusEl.hidden = statusText.hidden && moodIndicator.hidden;
         if (playing || lastCharAt == null) return;
         const midnight = new Date(now).setHours(24, 0, 0, 0);
         const offlineAt = lastCharAt + ONLINE_AFTER_MESSAGE_MS;
@@ -561,6 +603,7 @@ export function openScreen(opts) {
         closed = true;
         lifetime.abort();
         clearTimeout(presenceTimer);
+        clearTimeout(moodTimer);
         feedResize.disconnect();
         voiceMetadata?.disconnect();
         for (const row of displayed) row.disposeVoice?.();
@@ -584,7 +627,7 @@ export function openScreen(opts) {
     const hasMessage = id => byId.has(String(id));
     const api = {
         el: root, addMessage, hasMessage, syncMessages, setState, setRead, setReplyPlaying, setTyping, setRetry,
-        scrollToEnd, close, signal: lifetime.signal, isOpen: () => !closed,
+        scrollToEnd, close, setMood, signal: lifetime.signal, isOpen: () => !closed,
     };
     current = api;
     for (const view of opts.views ?? []) addMessage(view, view.state);

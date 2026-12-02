@@ -145,7 +145,7 @@ function conversationFor(avatar, file, chat) {
         return toViews(messages, location.origin);
     }
 
-    function save({ replyTo, positionalTarget, retryId, photoEntry } = {}) {
+    function save({ replyTo, positionalTarget, retryId, photoEntry, reconciliationId } = {}) {
         return withWriteLock(avatar, async () => {
             checkActiveFile();
             const pending = unsaved;
@@ -168,7 +168,10 @@ function conversationFor(avatar, file, chat) {
             if (writable.length) {
                 const nextMessages = [...messages, ...writable.map(entry => entry.message)];
                 const persona = writable.findLast(entry => entry.message.is_user && entry.persona)?.persona;
-                const nextHeader = persona ? svyazHeader({ persona }) : header;
+                const nextMood = reconciliationId && writable.some(entry => !entry.message.is_user)
+                    ? moodAfterReply(reconciliationId) : undefined;
+                const fields = { ...(persona && { persona }), ...(nextMood && { mood: nextMood }) };
+                const nextHeader = persona || nextMood ? svyazHeader(fields) : header;
                 const onUncertain = () => {
                     for (const entry of writable) entry.uncertain = true;
                 };
@@ -252,7 +255,8 @@ function conversationFor(avatar, file, chat) {
         }
     }
 
-    function append(messageOrPrepare, { retryOnFailure = true, replyTo, positionalTarget, imageFile, upload, persona } = {}) {
+    function append(messageOrPrepare, { retryOnFailure = true, replyTo, positionalTarget, imageFile, upload,
+        persona, reconciliationId } = {}) {
         return enqueue(async () => {
             const prepared = typeof messageOrPrepare === 'function' ? await messageOrPrepare() : messageOrPrepare;
             const isBatch = Array.isArray(prepared);
@@ -273,7 +277,7 @@ function conversationFor(avatar, file, chat) {
             }
             try {
                 if (imageFile) await prepareImage(entries[0]);
-                const confirmedIds = await save({ replyTo, positionalTarget, photoEntry });
+                const confirmedIds = await save({ replyTo, positionalTarget, photoEntry, reconciliationId });
                 if (!confirmedIds) {
                     removeBatch();
                     return null;
@@ -289,10 +293,10 @@ function conversationFor(avatar, file, chat) {
         });
     }
 
-    function withFreshFile(task) {
+    function withFreshFile(task, { create = false } = {}) {
         return enqueue(() => withWriteLock(avatar, async () => {
             checkActiveFile();
-            if (!await refresh({ findExisting: true }) || !hasFile) return false;
+            if (!await refresh({ findExisting: true, chooseName: create }) || (!hasFile && !create)) return false;
             checkActiveFile();
             return task();
         }));
@@ -357,7 +361,7 @@ function conversationFor(avatar, file, chat) {
         });
     }
 
-    function appendProactive(batch, token, attemptId, sendDates) {
+    function appendProactive(batch, token, attemptId, sendDates, reconciliationId) {
         return withFreshFile(async () => {
             const photo = batch.find(message => photoOf(message)?.state === 'pending');
             const allowed = photo && !await canReservePhoto(messageId(photo))
@@ -377,7 +381,8 @@ function conversationFor(avatar, file, chat) {
                             extra: { ...message.extra, svyazProactiveDeliveredAt: deliveredAt },
                         }),
                     }));
-                    return { messages: [...messages, ...written] };
+                    const nextMood = moodAfterReply(reconciliationId);
+                    return { messages: [...messages, ...written], header: nextMood ? svyazHeader({ mood: nextMood }) : header };
                 }, { requireIdle: true });
                 if (!wrote) return null;
             } catch (error) {
@@ -533,6 +538,24 @@ function conversationFor(avatar, file, chat) {
         return { ...header, chat_metadata: { ...metadata, svyaz: { ...metadata.svyaz, ...fields } } };
     }
 
+    function mood() {
+        return header.chat_metadata.svyaz.mood;
+    }
+
+    function moodAfterReply(id) {
+        const state = mood();
+        if (id && state?.reconciliationId === id) return { ...state, reconciliationId: undefined };
+    }
+
+    function changeMood(update, options) {
+        return withFreshFile(() => {
+            const previous = mood();
+            const next = update(previous, savedViews());
+            if (!next || JSON.stringify(next) === JSON.stringify(previous)) return false;
+            return writeFile(() => ({ header: svyazHeader({ mood: next }) }));
+        }, options);
+    }
+
     function saveSummary(previous, pending, summary, { historyLength, summaryEvery }) {
         return mergeFile(() => {
             if (JSON.stringify(memory()) !== JSON.stringify(previous)) return;
@@ -651,6 +674,14 @@ function conversationFor(avatar, file, chat) {
             memory() {
                 requireOpen();
                 return memory();
+            },
+            mood() {
+                requireOpen();
+                return mood();
+            },
+            changeMood(update, options) {
+                requireOpen();
+                return changeMood(update, options);
             },
             saveSummary(previous, pending, summary, settings) {
                 requireOpen();

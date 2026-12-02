@@ -10,6 +10,7 @@ import { SVYAZ_CHAT_WARNING } from './st/chat-guard.js';
 import { activeSvyazChat, isOpenInTavern, getCtx, getSettings, toast, fail, log } from './st/ctx.js';
 import { generateReply, ReplyError } from './st/generate.js';
 import { scheduleMemory } from './st/memory.js';
+import { replyMood, updateMoodForReply, reconcileConversation } from './st/mood.js';
 import { preparePhotos } from './st/photos.js';
 import { completePhoto, isPhotoRunning, photoLimitFor, reservePhoto } from './st/character-photos.js';
 import { completeVoice, isVoiceRunningHere, listenVoiceChanges, localVoiceRecovery, localVoiceUrl, notifyVoiceChange,
@@ -76,9 +77,9 @@ function showSaved(screen, { views }) {
     return readIds;
 }
 
-async function saveReply(conv, messages, { replyTo, positionalTarget }) {
+async function saveReply(conv, messages, { replyTo, positionalTarget, reconciliationId }) {
     try {
-        return await conv.append(messages, { retryOnFailure: false, replyTo, positionalTarget });
+        return await conv.append(messages, { retryOnFailure: false, replyTo, positionalTarget, reconciliationId });
     } catch {
         if (isOpenInTavern(conv)) throw new ReplyError('файл открыт в обычном чате SillyTavern');
         // Потерянное подтверждение POST могло оставить весь ответ в файле.
@@ -256,18 +257,34 @@ async function requestBubbles(conv, character, history, { replyTo, snapshot, sig
     const { summary } = conv.memory();
     const characterPhotos = await conv.hasPhotoSlot();
     if (signal.aborted) return;
+    let reconciliationId;
     const promptOptions = { card, userName, persona, historyWindow, imageMode: settings.imageMode,
         characterPhotos, characterVoice: voiceAvailable(settings, conv.avatar),
         summary: settings.memoryEnabled && history.some(view => view.id === summary?.upToId) ? summary : undefined,
         extra: settings.extraPrompt, proactive, now };
-    const prompt = buildPrompt(promptOptions);
-    const photoPrompt = inlineImages?.size ? {
-        messages: buildPrompt({ ...promptOptions, inlineImages }),
-        allowsImages: (...args) => !signal.aborted && allowsImages(...args),
-    } : undefined;
-    const text = await generateReply(prompt, {
+
+    function buildRequest() {
+        const { hint, reconciliationId: pendingReconciliation } = replyMood(conv);
+        reconciliationId = pendingReconciliation;
+        refreshVisibleMood(conv);
+        const options = { ...promptOptions, mood: hint };
+        return {
+            messages: buildPrompt(options),
+            photoPrompt: inlineImages?.size ? {
+                messages: buildPrompt({ ...options, inlineImages }),
+                allowsImages: (...args) => !signal.aborted && allowsImages(...args),
+            } : undefined,
+        };
+    }
+
+    async function prepareRequest() {
+        await updateMoodForReply(conv, card, history, userName, signal);
+        return !signal.aborted && (!beforeRequest || await beforeRequest());
+    }
+
+    const text = await generateReply(buildRequest, {
         ...names, profileId: settings.profileId, maxTokens: settings.maxTokens, conversation: conv,
-        signal, photoPrompt, beforeRequest, onRequestStart,
+        signal, beforeRequest: prepareRequest, onRequestStart,
     });
     if (text == null || signal.aborted) return;
     const allowPhoto = Boolean(await photoLimitFor(conv));
@@ -280,7 +297,7 @@ async function requestBubbles(conv, character, history, { replyTo, snapshot, sig
         if (bubbles.length > maxBubbles) bubbles = parseReplyParts(text, { ...options, allowPhoto: false, allowVoice: false });
     }
     if (!bubbles.length) throw new ReplyError('пустой ответ');
-    return { bubbles, names };
+    return { bubbles, names, reconciliationId };
 }
 
 async function replyOnce(job, history, target) {
@@ -290,13 +307,13 @@ async function replyOnce(job, history, target) {
     const { signal } = job.request;
     const reply = await requestBubbles(conv, character, history, { replyTo, snapshot, signal });
     if (!reply) return;
-    const { bubbles, names } = reply;
+    const { bubbles, names, reconciliationId } = reply;
     const { typingAt, sendDates } = replySchedule(bubbles);
     const messages = bubbles.map(({ text, photo, voice }, index) => createMessage({
         id: newMessageId(), isUser: false, name: names.charName, text, photo, voice, now: sendDates[index], replyTo,
     }));
     const outgoingBeforeSave = visibleConversation?.lastOutgoing;
-    const saved = await saveReplyWithMedia(conv, messages, target, signal);
+    const saved = await saveReplyWithMedia(conv, messages, { ...target, reconciliationId }, signal);
     if (!saved && signal.aborted) return;
     const screen = screenFor(conv);
     if (saved?.photoSkipped) {
@@ -341,13 +358,13 @@ export async function generateProactive(conv, character, { reason, at, limit, sn
         snapshot, settings, signal, proactive: reason, now: at, maxBubbles: limit, beforeRequest, beforeCaption, onRequestStart,
     });
     if (!reply) return;
-    const { bubbles, names } = reply;
+    const { bubbles, names, reconciliationId } = reply;
     const messages = bubbles.map(({ text, photo, voice }) => {
         const message = createMessage({ id: newMessageId(), name: names.charName, text, photo, voice, now: at });
         message.extra.svyazProactive = reason;
         return message;
     });
-    const saved = await saveReplyWithMedia(conv, messages, null, signal, save);
+    const saved = await saveReplyWithMedia(conv, messages, { reconciliationId }, signal, save);
     if (saved) void scheduleMemory(conv, names);
     return saved;
 }
@@ -503,6 +520,40 @@ export async function resetCurrentMemory() {
     }
 }
 
+export function refreshVisibleMood(conv = visibleConversation?.conversation) {
+    if (conv) screenFor(conv)?.setMood(conv.mood(), getSettings());
+}
+
+async function makePeace(conv) {
+    const retained = conv.retain();
+    try {
+        if (await reconcileConversation(retained)) {
+            refreshVisibleMood(retained);
+            toast('success', 'Вы помирились.');
+        } else {
+            toast('error', 'Не удалось сохранить примирение.');
+        }
+    } finally {
+        retained.release();
+    }
+}
+
+export async function reconcileCurrentCharacter() {
+    const ctx = getCtx();
+    const character = ctx.characters?.[ctx.characterId];
+    if (!character || ctx.groupId) return toast('warning', 'Выберите персонажа, чтобы помириться.');
+    if (activeSvyazChat(ctx)) return toast('warning', SVYAZ_CHAT_WARNING);
+    let conv;
+    try {
+        conv = await openConversation(character);
+        await makePeace(conv);
+    } catch {
+        toast('error', 'Не удалось сохранить примирение.');
+    } finally {
+        conv?.release();
+    }
+}
+
 export async function openForCurrentCharacter() {
     const ctx = getCtx();
     if (!getSettings().enabled) return toast('info', 'Связь выключена в настройках расширения.');
@@ -605,7 +656,7 @@ async function openForCharacter(ch, characterId) {
             conv.release();
             return toast('warning', SVYAZ_CHAT_WARNING);
         }
-        const showing = { key: conv.key, avatar };
+        const showing = { key: conv.key, avatar, conversation: conv };
         const views = conv.views().map(displayView);
         const screen = openScreen({
             name: ch.name,
@@ -622,6 +673,14 @@ async function openForCharacter(ch, characterId) {
             onRetryOutgoing: retryOutgoing,
             onRetryPhoto: id => retryPhoto(conv, id),
             onRetryVoice: id => retryVoice(conv, id),
+            async onReconcile() {
+                if (!getSettings().enabled || !getSettings().moodStrength) return;
+                try {
+                    await makePeace(conv);
+                } catch {
+                    toast('error', 'Не удалось сохранить примирение.');
+                }
+            },
             onClose() {
                 if (visibleConversation?.key === conv.key) visibleConversation = undefined;
                 conv.release();
@@ -629,6 +688,7 @@ async function openForCharacter(ch, characterId) {
         });
         showing.screen = screen;
         visibleConversation = showing;
+        refreshVisibleMood(conv);
         watchVoiceChanges(conv, showing);
         void withBrowserActivity(screenActivity(conv), () => {
             if (screen.signal.aborted) return;

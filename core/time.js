@@ -1,14 +1,21 @@
 const LOCALE = 'ru-RU';
+const ST_LEGACY_DATE = /^(\d{4})-(\d{1,2})-(\d{1,2})\s*@\s*(\d{1,2})h\s*(\d{1,2})m\s*(\d{1,2})s(?:\s*(\d{1,3})ms)?$/;
 export const ONLINE_AFTER_MESSAGE_MS = 5 * 60_000;
 
 // send_date в чатах ST: число, ISO-строка или «человеческая» строка. Нераспознанное -> null.
-export function parseSendDate(v) {
-    if (typeof v === 'number' && Number.isFinite(v)) return v;
-    if (typeof v === 'string' && v.trim()) {
-        const t = Date.parse(v);
-        if (Number.isFinite(t)) return t;
+export function parseSendDate(value) {
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    if (typeof value !== 'string' || !value.trim()) return null;
+    let text = value.trim();
+    const legacy = ST_LEGACY_DATE.exec(text);
+    if (legacy) {
+        // timestampToMoment в ST читает старый формат как UTC.
+        const [year, month, day, hour, minute, second] = legacy.slice(1, 7).map(part => part.padStart(2, '0'));
+        const milliseconds = (legacy[7] ?? '').padStart(3, '0');
+        text = `${year}-${month}-${day}T${hour}:${minute}:${second}.${milliseconds}Z`;
     }
-    return null;
+    const time = Date.parse(text);
+    return Number.isFinite(time) ? time : null;
 }
 
 export function formatTime(ts) {

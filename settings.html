@@ -43,6 +43,19 @@
             <input class="text_pole" type="number" id="svz_reply_wait" inputmode="numeric">
             <label for="svz_extra_prompt">Свои указания персонажу</label>
             <textarea class="text_pole" id="svz_extra_prompt" rows="3"></textarea>
+            <fieldset class="svz-mood-settings">
+                <legend>Настроение</legend>
+                <label for="svz_mood_strength">Сила реакции</label>
+                <select class="text_pole" id="svz_mood_strength">
+                    <option value="0">Выкл</option>
+                    <option value="1">Надулся</option>
+                    <option value="2">Ревнует</option>
+                    <option value="3">Яндере</option>
+                </select>
+                <label for="svz_mood_decay_hours">Часов на одну ступень затухания</label>
+                <input class="text_pole" type="number" id="svz_mood_decay_hours" inputmode="numeric">
+                <button type="button" class="menu_button" id="svz_reconcile_current">Помириться с текущим персонажем</button>
+            </fieldset>
             <fieldset class="svz-voice-settings">
                 <legend>Голосовые</legend>
                 <label class="checkbox_label">
