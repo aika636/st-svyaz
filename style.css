@@ -171,3 +171,12 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
     align-items: center;
     min-height: 44px;
 }
+
+.svz-voice-frame button {
+    min-width: var(--svz-tap);
+    min-height: var(--svz-tap);
+}
+.svz-voice-audio { display: none; }
+.svz-settings .svz-voice-settings button { min-height: 44px; }
+.svz-voice-settings button:disabled { opacity: .55; }
+.svz-voice-settings [hidden] { display: none !important; }

@@ -1,3 +1,5 @@
+import { voiceHistoryText } from './voice.js';
+
 const MAX_SUMMARY_CHARS = 2400;
 const MAX_INPUT_MESSAGES = 200;
 const MAX_TRANSCRIPT_CHARS = 12000;
@@ -24,7 +26,7 @@ export function buildSummaryPrompt(views, summary) {
         const name = view.name?.trim().slice(0, nameLimit);
         const characterPhoto = !view.isUser && view.photo?.state === 'done' ? view.photo.prompt : '';
         const photo = characterPhoto ? ` [фото: ${characterPhoto}]` : view.images?.length ? ' [фото]' : '';
-        const line = `${role}${name ? ` (${name})` : ''}:${photo} ${view.text ?? ''}`;
+        const line = `${role}${name ? ` (${name})` : ''}:${photo} ${voiceHistoryText(view) ?? ''}`;
         return line.slice(0, perMessage);
     }).join('\n');
     const previous = summaryText(summary?.text);

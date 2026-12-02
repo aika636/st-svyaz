@@ -1,6 +1,6 @@
 import { accountKey } from './account.js';
 
-let opening;
+const databases = new Map();
 
 function openDatabase(lane) {
     return new Promise((resolve, reject) => {
@@ -41,10 +41,9 @@ export function withBrowserLock(name, lane, work, { ifAvailable = false, require
     const locks = globalThis.navigator?.locks;
     if (locks) return locks.request(accountKey(name), { ifAvailable }, lock => lock ? work() : null);
     if (globalThis.indexedDB) {
-        // Запрос модели держит блокировку ответов и отдельно входит в очередь записи.
-        opening ??= Promise.all([openDatabase('writes'), openDatabase('replies')]);
-        return opening.then(([writes, replies]) => withTransactionLock(lane === 'writes' ? writes : replies, work),
-            () => required ? null : work());
+        // Долгие запросы отдельно входят в очередь записи.
+        if (!databases.has(lane)) databases.set(lane, openDatabase(lane));
+        return databases.get(lane).then(database => withTransactionLock(database, work), () => required ? null : work());
     }
     if (required) return null;
     return work();

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>Связь — предпросмотр голосовых</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../style.css">
+    <style>
+        body { margin: 0; padding: 6px 12px; background: #edf0f3; color: #252d37; font: 16px/1.35 system-ui, sans-serif; }
+        .svz-preview-voice-nav { display: flex; gap: 20px; }
+        .svz-preview-voice-nav a { display: inline-flex; align-items: center; min-height: 44px; color: #275c90; }
+        .svz-preview-voice-home .inline-drawer-toggle,
+        .svz-preview-voice-home .inline-drawer-content > :not(.svz-voice-settings) { display: none; }
+        .svz-preview-voice-home .svz-voice-settings { background: white; border: 1px solid #b8c2ce; border-radius: 8px; }
+        .svz-preview-voice-home :is(.text_pole, .menu_button) {
+            min-width: 0; border: 1px solid #aebaca; border-radius: 6px; padding: 6px 8px; color: inherit; font: inherit;
+        }
+        .svz-preview-voice-home .menu_button { background: #dce9f7; }
+    </style>
+    <script type="module" src="./voice.js"></script>
+</head>
+<body>
+    <nav class="svz-preview-voice-nav" aria-label="Предпросмотр">
+        <a href="./voice.html">Переписка</a>
+        <a href="./voice.html?settings">Настройки</a>
+    </nav>
+    <main id="extensions_settings" class="svz-preview-voice-home"></main>
+</body>
+</html>

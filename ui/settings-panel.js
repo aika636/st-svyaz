@@ -1,5 +1,6 @@
 import { LIMITS, validAvatar } from '../core/settings.js';
 import { getCtx, getEventTypes, getSettings, patchSettings, onSettingsChanged, fail } from '../st/ctx.js';
+import { bindVoiceSettings } from './voice-settings.js';
 import { getReplyProfiles } from '../st/generate.js';
 
 const CURRENT_CONNECTION = 'Текущее подключение таверны';
@@ -154,6 +155,7 @@ export async function mountSettingsPanel(onOpen, onResetMemory) {
         characterPhotos.addEventListener('change', () => patchSettings({ characterPhotos: characterPhotos.checked }));
         bindProfileSelect(wrap.querySelector('#svz_profile_id'));
         bindProactive(wrap);
+        bindVoiceSettings(wrap, currentAvatar);
         for (const [key, id] of Object.entries(NUMBER_FIELDS)) {
             const input = wrap.querySelector(`#${id}`);
             input.min = LIMITS[key].min;

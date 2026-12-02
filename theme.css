@@ -23,6 +23,9 @@
     --svz-attachment-size: 56px;
     --svz-photo-width: 184px;
     --svz-photo-height: 112px;
+    --svz-voice-width: 258px;
+    --svz-voice-wave-color: var(--svz-accent);
+    --svz-voice-play-bg: color-mix(in srgb, currentColor 12%, transparent);
     --svz-bubble-max-width: 85%;
 
     --svz-feed-padding: 8px;
@@ -44,6 +47,8 @@
     --svz-icon-send: url('./assets/icons/send.svg');
     --svz-icon-down: url('./assets/icons/down.svg');
     --svz-icon-close: url('./assets/icons/close.svg');
+    --svz-icon-play: url('./assets/icons/play.svg');
+    --svz-icon-pause: url('./assets/icons/pause.svg');
 
     color: var(--svz-text);
     font-family: var(--svz-font-family);
@@ -151,6 +156,67 @@
 .svz-photo-viewer::backdrop { background: rgb(0 0 0 / 65%); }
 .svz-photo-full { display: block; max-width: 100%; max-height: calc(100dvh - 90px); object-fit: contain; }
 .svz-photo-close .svz-icon { --svz-icon-source: var(--svz-icon-close); }
+.svz-msg--has-voice .svz-bubble {
+    box-sizing: border-box;
+    width: var(--svz-voice-width);
+}
+.svz-voice-frame {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 6px;
+}
+.svz-voice-frame .svz-voice-play {
+    flex: none;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--svz-voice-play-bg);
+}
+.svz-voice-play .svz-icon { --svz-icon-source: var(--svz-icon-play); }
+.svz-voice-play--playing .svz-icon { --svz-icon-source: var(--svz-icon-pause); }
+.svz-voice-frame .svz-voice-details {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    text-align: start;
+    -webkit-tap-highlight-color: transparent;
+}
+.svz-voice-details::after {
+    content: '';
+    flex: none;
+    width: 6px;
+    height: 6px;
+    margin-inline-end: 4px;
+    border: solid currentColor;
+    border-width: 0 1px 1px 0;
+    transform: translateY(-2px) rotate(45deg);
+}
+.svz-voice-details[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
+.svz-voice-wave {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1px;
+}
+.svz-voice-wave i {
+    width: 3px;
+    min-width: 1px;
+    border-radius: 2px;
+    background: var(--svz-voice-wave-color);
+}
+.svz-voice-duration { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.svz-voice-status { font-size: var(--svz-font-size-small); }
+.svz-voice-playback-status { flex-basis: 100%; }
+.svz-screen .svz-retry-voice {
+    padding-inline: 8px;
+    color: var(--svz-accent);
+}
+.svz-voice-transcript { margin-top: 6px; white-space: pre-wrap; }
+
 .svz-msg--pending .svz-bubble { opacity: .7; }
 .svz-msg--failed .svz-bubble { outline: 1px solid var(--svz-accent); }
 .svz-time { text-align: right; }
@@ -219,3 +285,12 @@
 .svz-emoji-panel .svz-emoji { font-size: 1.4em; }
 
 .svz-settings .menu_button { margin-top: 8px; }
+
+.svz-voice-settings {
+    display: grid;
+    min-width: 0;
+    gap: 3px;
+    margin: 12px 0;
+    padding: 8px;
+}
+.svz-voice-settings .text_pole { width: 100%; margin: 0; }

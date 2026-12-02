@@ -1,8 +1,11 @@
+import { DEFAULT_TTS_URL, normalizeTtsBaseUrl, voiceProfile } from './voice.js';
+
 export const LIMITS = Object.freeze({
     historyLength: { min: 4, max: 200 },
     summaryEvery: { min: 5, max: 200 },
     maxTokens: { min: 32, max: 2000 },
     photosPerDay: { min: 0, max: 50 },
+    voicePerDay: { min: 0, max: 200 },
     replyWait: { min: 0, max: 15000 },
     gapMin: { min: 15, max: 1440 },
     gapMax: { min: 15, max: 2880 },
@@ -22,6 +25,15 @@ export const DEFAULTS = Object.freeze({
     imageMode: 'inline',
     characterPhotos: true,
     photosPerDay: 5,
+    voiceEnabled: false,
+    ttsBaseUrl: DEFAULT_TTS_URL,
+    ttsKey: '',
+    ttsKeyBaseUrl: '',
+    ttsRevision: '',
+    ttsModel: 'fish-audio/s2.1-pro-free:free',
+    voicePerDay: 20,
+    defaultVoice: null,
+    voices: Object.freeze({}),
     maxTokens: 300,
     replyWait: 2500,
     extraPrompt: '',
@@ -46,9 +58,19 @@ function numberSetting(value, key) {
     return Math.min(max, Math.max(min, Math.round(value)));
 }
 
+export const validTtsRevision = value => typeof value === 'string' && /^\d{13}:[a-f\d]{32}$/i.test(value);
+
 export function validAvatar(value) {
     return typeof value === 'string' && value.trim() === value && value !== '' && value !== '.' && value !== '..'
         && !/[/\\\u0000-\u001f\u007f\p{Surrogate}]/u.test(value);
+}
+
+function voiceProfiles(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    return Object.fromEntries(Object.entries(raw).flatMap(([avatar, value]) => {
+        const profile = voiceProfile(value);
+        return validAvatar(avatar) && profile ? [[avatar, profile]] : [];
+    }));
 }
 
 function timeSetting(value, key) {
@@ -58,6 +80,12 @@ function timeSetting(value, key) {
 // Возвращает новый объект: известные ключи проверены, битые заменены дефолтами, лишние отброшены.
 export function mergeSettings(raw) {
     const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const storedBase = typeof r.ttsBaseUrl === 'string' ? normalizeTtsBaseUrl(r.ttsBaseUrl.trim()) : undefined;
+    const ttsBaseUrl = Object.hasOwn(r, 'ttsBaseUrl') ? storedBase ?? '' : DEFAULTS.ttsBaseUrl;
+    // У старой записи ключ можно связать только с явно сохранённым валидным адресом.
+    const keyBase = Object.hasOwn(r, 'ttsKeyBaseUrl') ? normalizeTtsBaseUrl(r.ttsKeyBaseUrl) : storedBase;
+    const ttsKey = storedBase && keyBase === storedBase && typeof r.ttsKey === 'string' && !/[\r\n]/.test(r.ttsKey)
+        ? r.ttsKey.trim() : '';
     const gapMin = numberSetting(r.gapMin, 'gapMin');
     return {
         enabled: bool(r.enabled, DEFAULTS.enabled),
@@ -69,6 +97,15 @@ export function mergeSettings(raw) {
         imageMode: ['off', 'inline', 'caption'].includes(r.imageMode) ? r.imageMode : DEFAULTS.imageMode,
         characterPhotos: bool(r.characterPhotos, DEFAULTS.characterPhotos),
         photosPerDay: numberSetting(r.photosPerDay, 'photosPerDay'),
+        voiceEnabled: bool(r.voiceEnabled, DEFAULTS.voiceEnabled),
+        ttsBaseUrl,
+        ttsKey,
+        ttsKeyBaseUrl: ttsKey ? keyBase : '',
+        ttsRevision: validTtsRevision(r.ttsRevision) ? r.ttsRevision : DEFAULTS.ttsRevision,
+        ttsModel: (typeof r.ttsModel === 'string' && r.ttsModel.trim()) || DEFAULTS.ttsModel,
+        voicePerDay: numberSetting(r.voicePerDay, 'voicePerDay'),
+        defaultVoice: voiceProfile(r.defaultVoice) ?? DEFAULTS.defaultVoice,
+        voices: voiceProfiles(r.voices),
         maxTokens: numberSetting(r.maxTokens, 'maxTokens'),
         replyWait: numberSetting(r.replyWait, 'replyWait'),
         extraPrompt: typeof r.extraPrompt === 'string' ? r.extraPrompt.slice(0, LIMITS.extraPrompt) : DEFAULTS.extraPrompt,

@@ -45,7 +45,8 @@ export async function playReply(screen, views, { readIds, typingAt, getView = id
             await waitUntil(Math.min(nextTypingAt, view.ts), signal);
             if (signal.aborted) return;
             if (!getView(view.id)) continue;
-            if (view.photo) screen.setTyping(true, 'отправляет фото…');
+            if (view.voice) screen.setTyping(true, 'записывает голосовое…');
+            else if (view.photo) screen.setTyping(true, 'отправляет фото…');
             else screen.setTyping(true);
             await waitUntil(view.ts, signal);
             if (signal.aborted) return;

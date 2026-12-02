@@ -4,8 +4,12 @@ import { messageSeries } from '../core/series.js';
 import { colorScheme } from '../core/color.js';
 import { sameMessageView } from '../core/message.js';
 
+import { formatAudioDuration, playVoiceAudio, stopVoiceAudio } from './voice-player.js';
+
 const OWN = 'data-svz-own';
 const FOLLOW_END_PX = 80;
+const VOICE_WAVE_HEIGHTS = [9, 15, 21, 12, 17, 26, 19, 9, 13];
+const VOICE_WAVE_BARS = 18;
 
 function el(tag, cls, attrs) {
     const n = document.createElement(tag);
@@ -54,7 +58,7 @@ function goBack() {
     try { history.back(); } catch { onBack(); }
 }
 
-// opts: { name, avatarUrl, views, enterSends, onSend(draft, api), onRetry(id, api), onRetryOutgoing(id, api), onRetryPhoto(id, api), onClose() }
+// opts: { name, avatarUrl, views, enterSends, onSend(draft, api), onRetry(id, api), onRetryOutgoing(id, api), onRetryPhoto(id, api), onRetryVoice(id, api), onClose() }
 // draft: { text, file }. Возвращает api экрана; повторный вызов закрывает предыдущий экран.
 export function openScreen(opts) {
     current?.close(true);
@@ -128,6 +132,15 @@ export function openScreen(opts) {
     let previousScroll;
     let presenceTimer;
     let replyPlaying = false;
+    const voiceMetadata = globalThis.IntersectionObserver ? new IntersectionObserver(entries => {
+        for (const { target, isIntersecting } of entries) {
+            if (!isIntersecting) continue;
+            voiceMetadata.unobserve(target);
+            const audio = target.querySelector('audio');
+            audio.preload = 'metadata';
+            if (audio.paused && audio.readyState === 0) audio.load();
+        }
+    }, { root: feed }) : null;
 
     function updatePresence() {
         clearTimeout(presenceTimer);
@@ -227,6 +240,96 @@ export function openScreen(opts) {
         return frame;
     }
 
+    function voiceControls(view, bubble) {
+        const { state, url, unsaved } = view.voice;
+        const frame = el('div', 'svz-voice-frame');
+        const details = el('button', 'svz-voice-details', { type: 'button', 'aria-expanded': 'false',
+            'aria-label': 'Расшифровка голосового' });
+        const transcript = el('div', 'svz-voice-transcript');
+        transcript.hidden = true;
+        transcript.textContent = view.text;
+        details.addEventListener('click', () => {
+            transcript.hidden = !transcript.hidden;
+            details.setAttribute('aria-expanded', String(!transcript.hidden));
+            keepFeedPosition();
+        });
+        bubble.addEventListener('click', event => {
+            if (event.target.closest('button') || String(getSelection())) return;
+            details.click();
+        });
+
+        const status = el('span', 'svz-voice-status', { role: 'status' });
+        if (state === 'pending') status.textContent = 'записывает голосовое…';
+        if (state === 'failed') status.textContent = unsaved ? 'Голосовое не сохранено' : 'Голосовое не записалось';
+        let retry;
+        if (state === 'failed' && opts.onRetryVoice) {
+            retry = button('svz-retry-voice', 'Повторить запись голосового', 'Повторить');
+            retry.addEventListener('click', () => opts.onRetryVoice(view.id, api));
+        }
+
+        let dispose;
+        if (url) {
+            const audio = el('audio', 'svz-voice-audio', { preload: voiceMetadata ? 'none' : 'metadata' });
+            audio.src = url;
+            const play = button('svz-voice-play', 'Воспроизвести голосовое');
+            const wave = el('span', 'svz-voice-wave', { 'aria-hidden': 'true' });
+            const offset = view.text.length % VOICE_WAVE_HEIGHTS.length;
+            for (let index = 0; index < VOICE_WAVE_BARS; index += 1) {
+                const bar = el('i');
+                const height = VOICE_WAVE_HEIGHTS[(index + offset) % VOICE_WAVE_HEIGHTS.length];
+                bar.style.height = `${height}px`;
+                wave.append(bar);
+            }
+            const duration = el('span', 'svz-voice-duration');
+            duration.textContent = formatAudioDuration(audio.duration);
+            details.append(wave, duration);
+            function updatePlayButton() {
+                const playing = !audio.paused && !audio.ended;
+                const label = playing ? 'Приостановить голосовое' : 'Воспроизвести голосовое';
+                play.classList.toggle('svz-voice-play--playing', playing);
+                play.setAttribute('aria-label', label);
+                play.title = label;
+            }
+            audio.addEventListener('durationchange', () => {
+                duration.textContent = formatAudioDuration(audio.duration);
+            });
+            for (const event of ['play', 'pause', 'ended']) audio.addEventListener(event, updatePlayButton);
+            const playbackStatus = el('span', 'svz-voice-status svz-voice-playback-status', { role: 'status' });
+            playbackStatus.hidden = true;
+            audio.addEventListener('error', () => {
+                playbackStatus.textContent = 'Не удалось воспроизвести голосовое';
+                playbackStatus.hidden = false;
+            });
+            play.addEventListener('click', async () => {
+                if (!audio.paused) return stopVoiceAudio(audio);
+                playbackStatus.hidden = true;
+                if (audio.error) audio.load();
+                try {
+                    await playVoiceAudio(audio);
+                } catch (error) {
+                    if (error.name === 'AbortError' || !bubble.isConnected) return;
+                    playbackStatus.textContent = 'Не удалось воспроизвести голосовое';
+                    playbackStatus.hidden = false;
+                }
+            });
+            frame.append(play, details, playbackStatus, audio);
+            voiceMetadata?.observe(frame);
+            dispose = () => {
+                voiceMetadata?.unobserve(frame);
+                stopVoiceAudio(audio);
+                audio.removeAttribute('src');
+                audio.load();
+            };
+        } else {
+            details.append(status);
+            frame.append(details);
+        }
+        if (unsaved) frame.append(status);
+        if (retry) frame.append(retry);
+        bubble.append(frame, transcript);
+        return dispose;
+    }
+
     function messageRow(view) {
         const element = el('div', `svz-msg ${view.isUser ? 'svz-msg--out' : 'svz-msg--in'}`);
         const id = String(view.id);
@@ -242,13 +345,17 @@ export function openScreen(opts) {
         const hasPhoto = Boolean(view.photo) || images.length > 0;
         element.classList.toggle('svz-msg--has-image', hasPhoto);
         element.classList.toggle('svz-msg--only-image', hasPhoto && !view.text?.trim() && !view.fileNames?.length);
-        if (view.photo) {
+        let disposeVoice;
+        if (view.voice) {
+            element.classList.add('svz-msg--has-voice', `svz-voice--${view.voice.state}`);
+            disposeVoice = voiceControls(view, bubble);
+        } else if (view.photo) {
             element.classList.add(`svz-photo--${view.photo.state}`);
             bubble.append(photoFrame(view, images));
         } else {
             for (const url of images) bubble.append(photoThumbnail(url));
         }
-        if (view.text) {
+        if (view.text && !view.voice) {
             const text = el('div', 'svz-text');
             text.textContent = view.text;
             bubble.append(text);
@@ -274,7 +381,7 @@ export function openScreen(opts) {
         }
         bubble.append(time);
         element.append(bubble);
-        const row = { view, element, retryOutgoing };
+        const row = { view, element, retryOutgoing, disposeVoice };
         byId.set(id, row);
         return row;
     }
@@ -301,12 +408,14 @@ export function openScreen(opts) {
                 addMessage(view, view.state);
             }
             const row = byId.get(String(view.id));
-            const hasMediaState = view.photo || row.view.photo || view.fileNames?.length || row.view.fileNames?.length;
+            const hasMediaState = view.voice || row.view.voice || view.photo || row.view.photo
+                || view.fileNames?.length || row.view.fileNames?.length;
             ordered.push(hasMediaState && !sameMessageView(row.view, view) ? messageRow(view) : row);
         }
         const inFile = new Set(ordered);
         for (const row of displayed) {
             if (inFile.has(row)) continue;
+            row.disposeVoice?.();
             if (row !== byId.get(String(row.view.id))) continue;
             if (row.state === 'pending' || row.state === 'failed') ordered.push(row);
             else byId.delete(String(row.view.id));
@@ -453,6 +562,8 @@ export function openScreen(opts) {
         lifetime.abort();
         clearTimeout(presenceTimer);
         feedResize.disconnect();
+        voiceMetadata?.disconnect();
+        for (const row of displayed) row.disposeVoice?.();
         window.removeEventListener('popstate', destroy);
         document.removeEventListener('keydown', onKey, true);
         vv?.removeEventListener('resize', onVv);

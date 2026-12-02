@@ -1,4 +1,5 @@
-import { mergeSettings } from '../core/settings.js';
+import { mergeSettings, validTtsRevision } from '../core/settings.js';
+import { normalizeTtsBaseUrl } from '../core/voice.js';
 import { isSvyazFileName } from '../core/chatfile.js';
 import { accountKey, checkProactiveAccount } from './account.js';
 
@@ -8,11 +9,17 @@ const SHARED_SETTINGS = ['enabled', 'proactiveEnabled', 'proactiveChars', 'activ
     'historyLength', 'maxTokens', 'memoryEnabled', 'summaryEvery', 'characterPhotos', 'photosPerDay'];
 const REQUEST_SETTINGS = [...SHARED_SETTINGS.filter(key => key !== 'notifications'), 'extraPrompt'];
 const PENDING_SETTINGS = [...SHARED_SETTINGS, 'extraPrompt'];
+const VOICE_SETTINGS = ['voiceEnabled', 'ttsBaseUrl', 'ttsKey', 'ttsKeyBaseUrl', 'ttsModel', 'voicePerDay', 'defaultVoice', 'voices'];
+const VOICE_REVISION_KEY = 'svyaz-voice-settings-revision';
+const VOICE_SYNC_INTERVAL_MS = 250;
 const PENDING_SETTINGS_PREFIX = 'svyaz-pending-settings:';
 const SETTINGS_SAVE_GRACE_MS = 30_000;
 const settingsListeners = new Set();
 const pendingLocally = {};
 let settingsChannel;
+let signalledVoiceRevision = '';
+let voiceSyncTimer;
+let voiceSyncUntil = 0;
 export const getCtx = () => SillyTavern.getContext();
 export const getEventTypes = ctx => ctx?.event_types ?? ctx?.eventTypes ?? {};
 
@@ -44,7 +51,11 @@ export function getSettings(ctx = getCtx()) {
 }
 
 export function patchSettings(patch) {
-    const settings = mergeSettings({ ...getSettings(), ...patch });
+    const current = getSettings();
+    const voiceEdit = VOICE_SETTINGS.some(key => Object.hasOwn(patch, key));
+    const voicePatch = voiceEdit ? prepareVoicePatch(current, patch) : {};
+    const settings = mergeSettings({ ...current, ...patch, ...voicePatch });
+    if (voiceEdit) signalVoiceRevision(settings.ttsRevision);
     const shared = SHARED_SETTINGS.filter(key => Object.hasOwn(patch, key));
     const expires = activityTime() + SETTINGS_SAVE_GRACE_MS;
     if (Object.hasOwn(patch, 'extraPrompt')) pendingLocally.extraPrompt = { expires, value: settings.extraPrompt };
@@ -60,6 +71,42 @@ export function patchSettings(patch) {
     applySettings(settings);
     getCtx().saveSettingsDebounced();
     return settings;
+}
+
+function latestVoiceRevision() {
+    try {
+        const revision = localStorage.getItem(accountKey(VOICE_REVISION_KEY));
+        if (validTtsRevision(revision) && revision > signalledVoiceRevision) return revision;
+        return signalledVoiceRevision;
+    } catch {
+        return signalledVoiceRevision;
+    }
+}
+
+export function voiceSettingsCurrent(settings) {
+    return settings.ttsRevision >= latestVoiceRevision();
+}
+
+function signalVoiceRevision(revision) {
+    try {
+        localStorage.setItem(accountKey(VOICE_REVISION_KEY), revision);
+    } catch {
+        signalledVoiceRevision = revision;
+    }
+    settingsChannel?.postMessage({ voiceRevision: revision });
+}
+
+function prepareVoicePatch(current, patch) {
+    if (!voiceSettingsCurrent(current)) throw new Error('В другой вкладке сохраняются настройки голосовых.');
+    const base = Object.hasOwn(patch, 'ttsBaseUrl') ? normalizeTtsBaseUrl(patch.ttsBaseUrl) : current.ttsBaseUrl;
+    let key = current.ttsKey;
+    if (Object.hasOwn(patch, 'ttsKey')) key = patch.ttsKey;
+    else if (base !== current.ttsBaseUrl) key = '';
+    const previousTime = Number(current.ttsRevision.split(':')[0]);
+    const timestamp = Math.max(Date.now(), previousTime + 1);
+    const randomBytes = crypto.getRandomValues(new Uint8Array(16));
+    const revisionId = Array.from(randomBytes, byte => byte.toString(16).padStart(2, '0')).join('');
+    return { ttsKey: key, ttsKeyBaseUrl: key ? base : '', ttsRevision: `${timestamp}:${revisionId}` };
 }
 
 function activityTime() {
@@ -111,16 +158,42 @@ function pendingSettingsPatch(saved) {
 
 export const proactiveSettingsKey = settings => JSON.stringify(REQUEST_SETTINGS.map(key => settings[key]));
 
-export async function refreshProactiveSettings() {
+async function readSavedSettings() {
     const ctx = getCtx();
     await checkProactiveAccount(ctx);
     const response = await fetch('/api/settings/get', {
-        method: 'POST', headers: ctx.getRequestHeaders(), body: '{}', cache: 'no-store',
+        method: 'POST', headers: ctx.getRequestHeaders(), body: '{}', cache: 'no-store', signal: AbortSignal.timeout(5_000),
     });
     if (!response.ok) throw new Error('не удалось перечитать настройки «Связи»');
     const { settings } = await response.json();
-    const saved = mergeSettings(JSON.parse(settings).extension_settings?.[MODULE]);
-    const patch = { ...Object.fromEntries(REQUEST_SETTINGS.map(key => [key, saved[key]])), ...pendingSettingsPatch(saved) };
+    return mergeSettings(JSON.parse(settings).extension_settings?.[MODULE]);
+}
+
+function savedVoicePatch(saved) {
+    if (!voiceSettingsCurrent(saved)) return;
+    if (saved.ttsRevision > latestVoiceRevision()) signalVoiceRevision(saved.ttsRevision);
+    return Object.fromEntries([...VOICE_SETTINGS, 'ttsRevision'].map(key => [key, saved[key]]));
+}
+
+export async function refreshVoiceSettings() {
+    const saved = await readSavedSettings();
+    const patch = savedVoicePatch(saved);
+    if (!patch) throw new Error('не удалось подтвердить сохранение настроек голосовых');
+    applyChangedSettings(patch);
+    return saved;
+}
+
+export async function refreshProactiveSettings() {
+    const saved = await readSavedSettings();
+    const patch = {
+        ...Object.fromEntries(REQUEST_SETTINGS.map(key => [key, saved[key]])),
+        ...savedVoicePatch(saved),
+        ...pendingSettingsPatch(saved),
+    };
+    return applyChangedSettings(patch);
+}
+
+function applyChangedSettings(patch) {
     const current = getSettings();
     if (Object.entries(patch).every(([key, value]) => JSON.stringify(current[key]) === JSON.stringify(value))) return current;
     return applySettings(patch);
@@ -137,16 +210,40 @@ export function onSettingsChanged(listener) {
     settingsListeners.add(listener);
 }
 
+function syncVoiceSettings() {
+    clearTimeout(voiceSyncTimer);
+    void refreshVoiceSettings().catch(() => {
+        if (activityTime() >= voiceSyncUntil) return;
+        clearTimeout(voiceSyncTimer);
+        voiceSyncTimer = setTimeout(syncVoiceSettings, VOICE_SYNC_INTERVAL_MS);
+    });
+}
+
+function voiceSettingsSignalled(revision) {
+    const current = latestVoiceRevision();
+    if (!validTtsRevision(revision) || revision < current) return;
+    if (revision > current) signalledVoiceRevision = revision;
+    voiceSyncUntil = activityTime() + SETTINGS_SAVE_GRACE_MS;
+    syncVoiceSettings();
+}
+
 export function syncSettingsBetweenTabs() {
     const ctx = getCtx();
     const updated = getEventTypes(ctx).SETTINGS_UPDATED;
     if (updated) ctx.eventSource?.on(updated, () => {
         if (Object.keys(pendingSettingsPatch()).length) void refreshProactiveSettings().catch(() => {});
+        else syncVoiceSettings();
     });
+    globalThis.window?.addEventListener('focus', syncVoiceSettings);
+    globalThis.window?.addEventListener('storage', event => {
+        if (event.key === accountKey(VOICE_REVISION_KEY)) voiceSettingsSignalled(event.newValue);
+    });
+    if (!voiceSettingsCurrent(getSettings(ctx))) voiceSettingsSignalled(latestVoiceRevision());
     if (!globalThis.BroadcastChannel) return;
     settingsChannel = new BroadcastChannel(accountKey('svyaz-settings'));
     settingsChannel.onmessage = ({ data }) => {
         if (!data || typeof data !== 'object') return;
+        voiceSettingsSignalled(data.voiceRevision);
         const shared = SHARED_SETTINGS.filter(key => data[key]?.expires > activityTime());
         if (!shared.length) return;
         for (const key of shared) {

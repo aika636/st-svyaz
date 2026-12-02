@@ -1,3 +1,4 @@
+import { voiceOf } from './voice.js';
 import { parseSendDate } from './time.js';
 import { generatedPhotoUrl, userImageUrl } from './image-path.js';
 import { hasFileAttachments, isEmptyPhotoMessage, photoOf } from './character-photo.js';
@@ -8,10 +9,14 @@ export function messageId(message) {
 }
 
 // Сообщение в формате чата ST (is_user, name, mes, send_date, extra).
-export function createMessage({ id, isUser, name, text = '', images = [], now = Date.now(), replyTo, photo }) {
+export function createMessage({ id, isUser, name, text = '', images = [], now = Date.now(), replyTo, photo, voice }) {
     const extra = {};
     if (id) extra.svyazId = id;
     if (replyTo != null) extra.svyazReplyTo = replyTo;
+    if (!isUser && voice) {
+        const { emo, startedAt, attemptId } = voice;
+        extra.svyazVoice = { text, emo, state: 'pending', ...(attemptId && { startedAt, attemptId }) };
+    }
     if (!isUser && photo) extra.svyazPhoto = { prompt: photo, state: 'pending' };
     const urls = images.filter(u => typeof u === 'string' && u);
     if (urls.length) extra.media = urls.map(url => ({ url, type: 'image', source: 'upload' }));
@@ -63,6 +68,7 @@ export function toView(m, id, origin) {
     const caption = m.extra?.svyazCaption;
     const proactive = !m.is_user && m.extra?.svyazProactive;
     const photo = displayedPhoto(m, origin);
+    const voice = voiceOf(m, origin);
     const fileNames = fileNamesOf(m);
     return {
         id: messageId(m) ?? id,
@@ -74,6 +80,8 @@ export function toView(m, id, origin) {
         ...((typeof replyTo === 'string' || Number.isInteger(replyTo)) && { replyTo }),
         ...(typeof caption === 'string' && caption.trim() && { caption: caption.trim() }),
         ...(photo && { photo: { prompt: photo.prompt, state: photo.state } }),
+        ...(voice && { voice: { state: voice.state, emo: voice.emo, startedAt: voice.startedAt,
+            attemptId: voice.attemptId, ...(voice.url && { url: voice.url }) } }),
         ...(proactive && { proactive }),
         ...(fileNames.length && { fileNames }),
     };
@@ -99,5 +107,8 @@ export function sameMessageView(view, other) {
         && other.text === view.text && other.ts === view.ts && other.replyTo === view.replyTo
         && JSON.stringify(other.images) === JSON.stringify(view.images)
         && JSON.stringify(other.fileNames) === JSON.stringify(view.fileNames)
+        && other.voice?.state === view.voice?.state && other.voice?.url === view.voice?.url
+        && other.voice?.attemptId === view.voice?.attemptId
+        && other.voice?.unsaved === view.voice?.unsaved && other.voice?.emo === view.voice?.emo
         && other.photo?.state === view.photo?.state && other.photo?.prompt === view.photo?.prompt;
 }

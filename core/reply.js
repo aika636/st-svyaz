@@ -1,3 +1,5 @@
+import { voiceEmotion } from './voice.js';
+
 const DEFAULT_MAX_BUBBLES = 6;
 const MIN_READ_MS = 800;
 const MAX_READ_MS = 2500;
@@ -8,7 +10,9 @@ const MAX_TYPING_MS = 6000;
 const TYPING_VARIATION = 0.2;
 const CLOSING_QUOTES = new Map([['«', '»'], ['“', '”'], ['„', '“'], ['"', '"'], ["'", "'"]]);
 const ACTION = /(?<=^|[\s\p{P}])(?<!\*)\*([^\s*](?:[^*\n]*[^\s*])?)\*(?!\*)(?=$|[\s\p{P}])/gu;
-const PHOTO_TAG = /<\s*(\/?)[ \t]*photo\s*(\/?)\s*>/gi;
+const MEDIA_TAG = /<\s*(?<closing>\/?)[ \t]*(?:(?<photo>photo)\s*|(?<voice>voice)\b(?<attrs>(?:[^>"'“”„‘’‚«»]|"[^"]*"|'[^']*'|“[^”]*”|„[^“]*“|‘[^’]*’|‚[^‘]*‘|«[^»]*»)*?))(?<selfClosing>\/?)\s*>/gi;
+const VOICE_EMOTION = /(?:^|\s)emo\s*=\s*(?:"([^"]*)"|'([^']*)'|“([^”]*)”|„([^“]*)“|‘([^’]*)’|‚([^‘]*)‘|«([^»]*)»|([^\s/]+(?:[ \t]+(?![\w:-]+[ \t]*=)[^\s/]+)?))/i;
+const DANGLING_VOICE_TAG = /<\s*\/?\s*voice\b[^>\n]*(?:>|$)/gim;
 
 function speakerPrefix(name) {
     if (!name?.trim()) return null;
@@ -32,7 +36,7 @@ function unquote(text) {
 }
 
 export function parseReply(text, { charName, userName, maxBubbles = DEFAULT_MAX_BUBBLES } = {}) {
-    return parseReplyParts(text, { charName, userName, maxBubbles, allowPhoto: false }).map(part => part.text);
+    return parseReplyParts(text, { charName, userName, maxBubbles, allowPhoto: false, allowVoice: false }).map(part => part.text);
 }
 
 function joinAroundTag(before, after) {
@@ -42,8 +46,47 @@ function joinAroundTag(before, after) {
     return before + after;
 }
 
-function splitPhotoTags(paragraph, takePhoto, splitLines) {
-    const tags = [...paragraph.matchAll(PHOTO_TAG)];
+function closingTagIndex(tags, openingIndex) {
+    const opening = tags[openingIndex];
+    if (opening.groups.photo) {
+        const nextTag = tags[openingIndex + 1];
+        return nextTag?.groups.closing && nextTag.groups.photo ? openingIndex + 1 : -1;
+    }
+    for (let index = openingIndex + 1; index < tags.length; index += 1) {
+        const { closing, selfClosing, voice } = tags[index].groups;
+        if (voice && !selfClosing) return closing ? index : -1;
+    }
+    return -1;
+}
+
+function splitParagraphs(text) {
+    const tags = [...text.matchAll(MEDIA_TAG)];
+    const paired = [];
+    for (let index = 0; index < tags.length; index += 1) {
+        const opening = tags[index];
+        if (opening.groups.closing || opening.groups.selfClosing) continue;
+        const closingIndex = closingTagIndex(tags, index);
+        if (closingIndex < 0) continue;
+        const closing = tags[closingIndex];
+        paired.push({ start: opening.index, end: closing.index + closing[0].length });
+        index = closingIndex;
+    }
+    const paragraphs = [];
+    let start = 0;
+    let pairIndex = 0;
+    for (const boundary of text.matchAll(/\n(?:[ \t]*\n)+/g)) {
+        while (paired[pairIndex]?.end <= boundary.index) pairIndex += 1;
+        if (paired[pairIndex]?.start <= boundary.index) continue;
+        paragraphs.push(text.slice(start, boundary.index));
+        start = boundary.index + boundary[0].length;
+    }
+    return [...paragraphs, text.slice(start)];
+}
+
+const NESTED_PHOTO = /[ \t]*<\s*photo\s*>[\s\S]*?<\s*\/\s*photo\s*>[ \t]*/gi;
+
+function splitMediaTags(paragraph, takeMedia, splitLines) {
+    const tags = [...paragraph.matchAll(MEDIA_TAG)];
     const parts = [];
     let text = '';
     let start = 0;
@@ -51,22 +94,61 @@ function splitPhotoTags(paragraph, takePhoto, splitLines) {
         const tag = tags[index];
         text = joinAroundTag(text, paragraph.slice(start, tag.index));
         start = tag.index + tag[0].length;
-        if (tag[1] || tag[2]) continue;
+        if (tag.groups.closing || tag.groups.selfClosing) continue;
+        if (tag.groups.voice) {
+            const closingIndex = closingTagIndex(tags, index);
+            const closing = tags[closingIndex];
+            const content = paragraph.slice(start, closing?.index)
+                .replace(NESTED_PHOTO, ' ').replace(MEDIA_TAG, '').replace(DANGLING_VOICE_TAG, '');
+            const transcript = content.trim();
+            start = closing ? closing.index + closing[0].length : paragraph.length;
+            index = closing ? closingIndex : tags.length;
+            if (transcript && takeMedia('voice')) {
+                const emotion = tag.groups.attrs.match(VOICE_EMOTION)?.slice(1).find(value => value != null);
+                parts.push({ text }, { text: transcript, voice: { emo: voiceEmotion(emotion) } });
+                text = '';
+            } else {
+                text = joinAroundTag(text, content);
+            }
+            continue;
+        }
         const nextTag = tags[index + 1];
-        const lineEnd = splitLines && !nextTag?.[1] ? paragraph.indexOf('\n', start) : -1;
+        const closesPhoto = nextTag?.groups.closing && nextTag.groups.photo;
+        const lineEnd = splitLines && !closesPhoto ? paragraph.indexOf('\n', start) : -1;
         let end = nextTag?.index ?? paragraph.length;
         if (lineEnd >= 0) end = Math.min(end, lineEnd);
-        const prompt = paragraph.slice(start, end).trim().replace(/\s+/g, ' ');
+        const prompt = paragraph.slice(start, end).replace(DANGLING_VOICE_TAG, '').trim().replace(/\s+/g, ' ');
         start = end;
-        if (nextTag?.[1]) {
+        if (closesPhoto) {
             start += nextTag[0].length;
             index += 1;
         }
-        if (!prompt || !takePhoto()) continue;
+        if (!prompt || !takeMedia('photo')) continue;
         parts.push({ text }, { photo: prompt });
         text = '';
     }
     return [...parts, { text: joinAroundTag(text, paragraph.slice(start)) }];
+}
+
+const isMedia = part => part.photo || part.voice;
+
+function limitBubbles(parts, maxBubbles, countMedia) {
+    const groups = [[]];
+    const media = [];
+    for (const part of parts) {
+        if (isMedia(part)) {
+            media.push(part);
+            groups.push([]);
+        } else groups.at(-1).push(part);
+    }
+    let textBudget = maxBubbles - (countMedia && media.some(part => part.voice) ? media.length : 0);
+    let remainingGroups = groups.filter(group => group.length).length;
+    return groups.flatMap((group, index) => {
+        if (group.length) remainingGroups -= 1;
+        const text = limitText(group, Math.max(1, textBudget - remainingGroups));
+        textBudget -= text.length;
+        return media[index] ? [...text, media[index]] : text;
+    });
 }
 
 function limitText(parts, limit) {
@@ -75,7 +157,7 @@ function limitText(parts, limit) {
     return [...parts.slice(0, last), { text: parts.slice(last).map(part => part.text).join('\n\n') }];
 }
 
-export function parseReplyParts(text, { charName, userName, maxBubbles = DEFAULT_MAX_BUBBLES, allowPhoto = true } = {}) {
+export function parseReplyParts(text, { charName, userName, maxBubbles = DEFAULT_MAX_BUBBLES, allowPhoto = true, allowVoice = true, countMedia = false } = {}) {
     if (typeof text !== 'string' || maxBubbles < 1) return [];
     const userPrefix = speakerPrefix(userName);
     const charPrefix = speakerPrefix(charName);
@@ -89,35 +171,28 @@ export function parseReplyParts(text, { charName, userName, maxBubbles = DEFAULT
         lines.push(content);
     }
     const accepted = lines.join('\n').trim();
-    const paragraphs = accepted.split(/\n(?:[ \t]*\n)+/);
+    const paragraphs = splitParagraphs(accepted);
     const splitLines = paragraphs.length === 1;
-    let hasPhoto = false;
-    function takePhoto() {
-        if (!allowPhoto || hasPhoto) return false;
-        hasPhoto = true;
-        return true;
-    }
-    const parts = paragraphs.flatMap(paragraph => splitPhotoTags(paragraph, takePhoto, splitLines)).flatMap(part => {
-        if (part.photo) return [part];
-        const chunks = splitLines ? part.text.split('\n') : [part.text];
-        return chunks.map(chunk => ({ text: unquote(chunk.trim()) })).filter(chunk => chunk.text);
-    });
-    const cleaned = parts.map(part => part.photo ? part : { text: unquote(part.text.replace(ACTION, '').trim()) });
+    const remaining = new Set([allowPhoto && 'photo', allowVoice && 'voice']);
+    const parts = paragraphs.flatMap(paragraph => splitMediaTags(paragraph, kind => remaining.delete(kind), splitLines))
+        .flatMap(part => {
+            if (isMedia(part)) return [part];
+            const plain = part.text.replace(DANGLING_VOICE_TAG, '');
+            const chunks = splitLines ? plain.split('\n') : [plain];
+            return chunks.map(chunk => ({ text: unquote(chunk.trim()) })).filter(chunk => chunk.text);
+        });
+    const cleaned = parts.map(part => isMedia(part) ? part : { text: unquote(part.text.replace(ACTION, '').trim()) });
     const bubbles = cleaned.some(part => part.text)
-        ? cleaned.filter(part => part.photo || part.text)
-        : parts.map(part => part.photo ? part : { text: part.text.replace(ACTION, '$1').trim() });
-    const photoIndex = bubbles.findIndex(part => part.photo);
-    if (photoIndex < 0) return limitText(bubbles, maxBubbles);
-    const after = bubbles.slice(photoIndex + 1);
-    const before = limitText(bubbles.slice(0, photoIndex), Math.max(1, maxBubbles - Number(after.length > 0)));
-    return [...before, bubbles[photoIndex], ...limitText(after, Math.max(1, maxBubbles - before.length))];
+        ? cleaned.filter(part => isMedia(part) || part.text)
+        : parts.map(part => isMedia(part) ? part : { text: part.text.replace(ACTION, '$1').trim() });
+    return limitBubbles(bubbles, maxBubbles, countMedia);
 }
 
 export function typingDelays(bubbles, { random = Math.random } = {}) {
     return {
         readMs: Math.round(MIN_READ_MS + random() * (MAX_READ_MS - MIN_READ_MS)),
         typingMs: bubbles.map(bubble => {
-            if (bubble.photo) return PHOTO_TYPING_MS;
+            if (bubble.photo || bubble.voice) return PHOTO_TYPING_MS;
             const text = typeof bubble === 'string' ? bubble : bubble.text;
             const variation = 1 + (2 * random() - 1) * TYPING_VARIATION;
             const duration = Math.round(Array.from(text).length * MS_PER_CHARACTER * variation);

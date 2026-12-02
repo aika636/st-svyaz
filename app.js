@@ -2,6 +2,7 @@ import { createMessage, messageId, sameMessageView } from './core/message.js';
 import { buildPrompt, recentHistory } from './core/prompt.js';
 import { lastUnreadOutgoing, readUpTo } from './core/read.js';
 import { parseReplyParts, replySchedule } from './core/reply.js';
+import { voiceAttemptActive, VOICE_ATTEMPT_MS } from './core/voice.js';
 import { validAvatar } from './core/settings.js';
 import { hasBrowserActivity, withBrowserActivity, withOutgoingActivity, withReplyLock } from './st/browser-lock.js';
 import { newMessageId, openConversation, uploadImage } from './st/chatstore.js';
@@ -11,9 +12,12 @@ import { generateReply, ReplyError } from './st/generate.js';
 import { scheduleMemory } from './st/memory.js';
 import { preparePhotos } from './st/photos.js';
 import { completePhoto, isPhotoRunning, photoLimitFor, reservePhoto } from './st/character-photos.js';
+import { completeVoice, isVoiceRunningHere, listenVoiceChanges, localVoiceRecovery, localVoiceUrl, notifyVoiceChange,
+    voiceAvailable, withVoiceJob } from './st/voice.js';
 import { finishReply, isPlayingReply, playReply } from './ui/reply-playback.js';
 import { openScreen, getOpenScreen } from './ui/screen.js';
 
+const VOICE_REFRESH_MS = 5_000;
 const replyQueues = new Map();
 const IDENTITY_MACROS = /{{(?:char|user|group|groupNotMuted|charIfNotGroup)}}|<(?:USER|BOT|CHAR|GROUP|CHARIFNOTGROUP)>/gi;
 let opening = false;
@@ -50,12 +54,20 @@ function replyIdentity(ctx, character, { userName, persona }) {
 }
 
 function displayView(view) {
-    if (view?.photo?.state !== 'pending' || isPhotoRunning(view.id)) return view;
-    return { ...view, photo: { ...view.photo, state: 'failed' } };
+    if (view?.photo?.state === 'pending' && !isPhotoRunning(view.id)) {
+        return { ...view, photo: { ...view.photo, state: 'failed' } };
+    }
+    if (!view?.voice || view.voice.state === 'done') return view;
+    if (view.voice.state === 'pending'
+        && (isVoiceRunningHere(view.id) || (voiceAttemptActive(view.voice) && !localVoiceRecovery(view)))) return view;
+    const url = localVoiceUrl(view);
+    return { ...view, voice: { ...view.voice, state: 'failed', ...(url && { url, unsaved: true }) } };
 }
 
 function showSaved(screen, { views }) {
-    screen.syncMessages(views.map(displayView), visibleConversation?.hiddenReplyIds);
+    const showing = visibleConversation;
+    screen.syncMessages(views.map(view => displayView(view)), showing?.hiddenReplyIds);
+    if (showing?.screen === screen) showing.scheduleVoiceRefresh?.(views);
     const readIds = readUpTo(views);
     for (const view of views) {
         screen.setState(view.id, view.state);
@@ -81,7 +93,7 @@ async function saveReply(conv, messages, { replyTo, positionalTarget }) {
     }
 }
 
-function showPhotoUpdate(conv) {
+function showMediaUpdate(conv) {
     const screen = screenFor(conv);
     if (screen) showSaved(screen, { views: conv.views() });
 }
@@ -89,7 +101,7 @@ function showPhotoUpdate(conv) {
 function endPhotoJob(conv, releasePhoto) {
     try {
         releasePhoto?.();
-        if (releasePhoto) showPhotoUpdate(conv);
+        if (releasePhoto) showMediaUpdate(conv);
     } finally {
         conv.release();
     }
@@ -135,13 +147,98 @@ async function retryPhoto(conv, id) {
         if (!releasePhoto) return toast('info', 'Фото уже генерируется.');
         const pending = await retained.retryPhoto(id);
         if (!pending) return toast('info', 'Фото недоступно для повтора или исчерпан лимит на сегодня.');
-        showPhotoUpdate(retained);
+        showMediaUpdate(retained);
         await completePhoto(retained, pending);
     } catch {
         toast('error', 'Не удалось повторить отправку фото.');
     } finally {
         endPhotoJob(retained, releasePhoto);
     }
+}
+
+function watchVoiceChanges(conv, showing) {
+    const { screen } = showing;
+    let timer;
+    function scheduleVoiceRefresh(views) {
+        clearTimeout(timer);
+        if (document.hidden || screen.signal.aborted) return;
+        const now = Date.now();
+        const active = views.filter(view => voiceAttemptActive(view.voice, now) && !isVoiceRunningHere(view.id));
+        if (!active.length) return;
+        const untilExpiry = Math.min(...active.map(view => view.voice.startedAt + VOICE_ATTEMPT_MS - now));
+        timer = setTimeout(refreshVoices, Math.min(VOICE_REFRESH_MS, untilExpiry));
+    }
+
+    async function refreshVoices() {
+        const retained = conv.retain();
+        try {
+            await retained.refresh();
+        } catch {
+            log('не удалось обновить состояние голосового');
+        } finally {
+            if (!screen.signal.aborted) showMediaUpdate(retained);
+            retained.release();
+        }
+    }
+
+    showing.scheduleVoiceRefresh = scheduleVoiceRefresh;
+    listenVoiceChanges(avatar => {
+        if (avatar === conv.avatar) void refreshVoices();
+    }, screen.signal);
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && conv.views().some(view => view.voice?.state === 'pending')) void refreshVoices();
+    }, { signal: screen.signal });
+    screen.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+    scheduleVoiceRefresh(conv.views());
+}
+
+async function runVoice(conv, id, work) {
+    const retained = conv.retain();
+    try {
+        return await withVoiceJob(id, () => work(retained));
+    } catch {
+        log('не удалось обновить состояние голосового');
+    } finally {
+        try {
+            showMediaUpdate(retained);
+            notifyVoiceChange(conv.avatar);
+        } catch {
+            log('не удалось показать состояние голосового');
+        } finally {
+            retained.release();
+        }
+    }
+}
+
+async function saveReplyWithMedia(conv, messages, target, signal, save) {
+    const voice = messages.find(message => message.extra.svyazVoice);
+    if (voice) Object.assign(voice.extra.svyazVoice, { startedAt: Date.now(), attemptId: newMessageId() });
+    const saved = await saveReplyWithPhoto(conv, messages, target, signal, save);
+    if (!voice || !saved) return saved;
+    const id = messageId(voice);
+    if (saved.views.some(view => view.id === id && view.voice?.state === 'pending')) {
+        const written = saved.messages?.find(message => messageId(message) === id) ?? voice;
+        void runVoice(conv, id, async retained => {
+            notifyVoiceChange(conv.avatar);
+            await completeVoice(retained, written);
+        });
+    }
+    return saved;
+}
+
+function retryVoice(conv, id) {
+    if (isVoiceRunningHere(id)) return;
+    const view = conv.views().find(view => view.id === id);
+    const recovery = view && localVoiceRecovery(view);
+    const expected = conv.voiceRetryTarget(id, Boolean(recovery));
+    if (!expected) return;
+    return runVoice(conv, id, async retained => {
+        const pending = await retained.retryVoice(expected, Boolean(recovery));
+        if (!pending) return;
+        showMediaUpdate(retained);
+        notifyVoiceChange(conv.avatar);
+        await completeVoice(retained, pending, recovery);
+    });
 }
 
 async function requestBubbles(conv, character, history, { replyTo, snapshot, signal, proactive, now, maxBubbles,
@@ -160,7 +257,7 @@ async function requestBubbles(conv, character, history, { replyTo, snapshot, sig
     const characterPhotos = await conv.hasPhotoSlot();
     if (signal.aborted) return;
     const promptOptions = { card, userName, persona, historyWindow, imageMode: settings.imageMode,
-        characterPhotos,
+        characterPhotos, characterVoice: voiceAvailable(settings, conv.avatar),
         summary: settings.memoryEnabled && history.some(view => view.id === summary?.upToId) ? summary : undefined,
         extra: settings.extraPrompt, proactive, now };
     const prompt = buildPrompt(promptOptions);
@@ -175,9 +272,13 @@ async function requestBubbles(conv, character, history, { replyTo, snapshot, sig
     if (text == null || signal.aborted) return;
     const allowPhoto = Boolean(await photoLimitFor(conv));
     if (signal.aborted) return;
-    const options = { ...names, maxBubbles, allowPhoto };
+    const options = { ...names, maxBubbles, allowPhoto, allowVoice: voiceAvailable(getSettings(), conv.avatar),
+        countMedia: maxBubbles != null };
     let bubbles = parseReplyParts(text, options);
-    if (maxBubbles && bubbles.length > maxBubbles) bubbles = parseReplyParts(text, { ...options, allowPhoto: false });
+    if (maxBubbles && bubbles.length > maxBubbles) {
+        bubbles = parseReplyParts(text, { ...options, allowPhoto: false });
+        if (bubbles.length > maxBubbles) bubbles = parseReplyParts(text, { ...options, allowPhoto: false, allowVoice: false });
+    }
     if (!bubbles.length) throw new ReplyError('пустой ответ');
     return { bubbles, names };
 }
@@ -191,11 +292,11 @@ async function replyOnce(job, history, target) {
     if (!reply) return;
     const { bubbles, names } = reply;
     const { typingAt, sendDates } = replySchedule(bubbles);
-    const messages = bubbles.map(({ text, photo }, index) => createMessage({
-        id: newMessageId(), isUser: false, name: names.charName, text, photo, now: sendDates[index], replyTo,
+    const messages = bubbles.map(({ text, photo, voice }, index) => createMessage({
+        id: newMessageId(), isUser: false, name: names.charName, text, photo, voice, now: sendDates[index], replyTo,
     }));
     const outgoingBeforeSave = visibleConversation?.lastOutgoing;
-    const saved = await saveReplyWithPhoto(conv, messages, target, signal);
+    const saved = await saveReplyWithMedia(conv, messages, target, signal);
     if (!saved && signal.aborted) return;
     const screen = screenFor(conv);
     if (saved?.photoSkipped) {
@@ -241,12 +342,12 @@ export async function generateProactive(conv, character, { reason, at, limit, sn
     });
     if (!reply) return;
     const { bubbles, names } = reply;
-    const messages = bubbles.map(({ text, photo }) => {
-        const message = createMessage({ id: newMessageId(), name: names.charName, text, photo, now: at });
+    const messages = bubbles.map(({ text, photo, voice }) => {
+        const message = createMessage({ id: newMessageId(), name: names.charName, text, photo, voice, now: at });
         message.extra.svyazProactive = reason;
         return message;
     });
-    const saved = await saveReplyWithPhoto(conv, messages, null, signal, save);
+    const saved = await saveReplyWithMedia(conv, messages, null, signal, save);
     if (saved) void scheduleMemory(conv, names);
     return saved;
 }
@@ -504,6 +605,7 @@ async function openForCharacter(ch, characterId) {
             conv.release();
             return toast('warning', SVYAZ_CHAT_WARNING);
         }
+        const showing = { key: conv.key, avatar };
         const views = conv.views().map(displayView);
         const screen = openScreen({
             name: ch.name,
@@ -519,12 +621,15 @@ async function openForCharacter(ch, characterId) {
             },
             onRetryOutgoing: retryOutgoing,
             onRetryPhoto: id => retryPhoto(conv, id),
+            onRetryVoice: id => retryVoice(conv, id),
             onClose() {
                 if (visibleConversation?.key === conv.key) visibleConversation = undefined;
                 conv.release();
             },
         });
-        visibleConversation = { key: conv.key, screen, avatar };
+        showing.screen = screen;
+        visibleConversation = showing;
+        watchVoiceChanges(conv, showing);
         void withBrowserActivity(screenActivity(conv), () => {
             if (screen.signal.aborted) return;
             return new Promise(resolve => screen.signal.addEventListener('abort', resolve, { once: true }));

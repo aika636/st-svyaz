@@ -1,5 +1,6 @@
 import { messageId, sameMessageView, toViews } from '../core/message.js';
 import { hasPhotoSlot, isEmptyPhotoMessage, photoOf } from '../core/character-photo.js';
+import { voiceAttemptActive, voiceFileUrl, voiceOf } from '../core/voice.js';
 import { pendingForSummary } from '../core/memory.js';
 import { readUpTo } from '../core/read.js';
 import { debitProactive, proactiveHistory, recentProactiveSpend, refundProactive } from '../core/proactive.js';
@@ -415,21 +416,31 @@ function conversationFor(avatar, file, chat) {
         return withFreshFile(() => quotaHasSlot()).catch(() => false);
     }
 
-    function unchangedEmptyPhoto(expected) {
+    function unchangedMessage(expected) {
         const id = messageId(expected);
         if (!id) return;
         const matches = messages.filter(message => messageId(message) === id);
         const [current] = matches;
-        if (matches.length === 1 && isEmptyPhotoMessage(current)
-            && JSON.stringify(current) === JSON.stringify(expected)) return current;
+        if (matches.length === 1 && JSON.stringify(current) === JSON.stringify(expected)) return current;
+    }
+
+    function unchangedEmptyPhoto(expected) {
+        const current = unchangedMessage(expected);
+        if (current && isEmptyPhotoMessage(current)) return current;
+    }
+
+    function replaceMessage(update) {
+        return mergeFile(async () => {
+            const changed = await update();
+            if (changed) return { messages: messages.map(message =>
+                messageId(message) === messageId(changed) ? changed : message) };
+        });
     }
 
     function replacePhoto(expected, update) {
-        return mergeFile(async () => {
+        return replaceMessage(() => {
             const current = unchangedEmptyPhoto(expected);
-            if (!current) return;
-            const changed = await update(current);
-            if (changed) return { messages: messages.map(message => message === current ? changed : message) };
+            if (current) return update(current);
         });
     }
 
@@ -463,6 +474,52 @@ function conversationFor(avatar, file, chat) {
                 extra.svyazPhoto.generatedAt = generatedAt;
             }
             return { ...current, extra };
+        });
+    }
+
+    function canRetryVoice(voice, allowOwnPending) {
+        return voice && voice.state !== 'done' && (allowOwnPending || !voiceAttemptActive(voice));
+    }
+
+    function voiceRetryTarget(id, allowOwnPending) {
+        const current = messages.find(message => messageId(message) === id);
+        const voice = voiceOf(current, location.origin);
+        if (canRetryVoice(voice, allowOwnPending)) return current;
+    }
+
+    function canStartVoice(expected) {
+        return withFreshFile(async () => {
+            const voice = voiceOf(unchangedMessage(expected), location.origin);
+            return voice?.state === 'pending' && (!voice.attemptId || voiceAttemptActive(voice))
+                && !await fileIsOpenInTavern({ file, avatar });
+        });
+    }
+
+    function withVoiceState(current, voice, state) {
+        return { ...current, extra: { ...current.extra, svyazVoice: { ...voice, state } } };
+    }
+
+    async function retryVoice(expected, allowOwnPending) {
+        let pending;
+        const wrote = await replaceMessage(() => {
+            const current = unchangedMessage(expected);
+            const voice = voiceOf(current, location.origin);
+            if (!canRetryVoice(voice, allowOwnPending)) return;
+            pending = withVoiceState(current, { ...voice, startedAt: Date.now(), attemptId: newMessageId() }, 'pending');
+            return pending;
+        });
+        if (wrote) return pending;
+    }
+
+    function finishVoice(expected, url) {
+        return replaceMessage(() => {
+            const current = unchangedMessage(expected);
+            const voice = voiceOf(current, location.origin);
+            if (voice?.state !== 'pending') return;
+            const valid = voiceFileUrl(url, messageId(current), location.origin);
+            const changed = withVoiceState(current, voice, valid ? 'done' : 'failed');
+            if (valid) changed.extra.media = [{ url, type: 'audio', source: 'generated' }];
+            return changed;
         });
     }
 
@@ -574,6 +631,22 @@ function conversationFor(avatar, file, chat) {
             finishPhoto(expected, url, generatedAt = Date.now()) {
                 requireOpen();
                 return finishPhoto(expected, url, generatedAt);
+            },
+            voiceRetryTarget(id, allowOwnPending) {
+                requireOpen();
+                return voiceRetryTarget(id, allowOwnPending);
+            },
+            retryVoice(expected, allowOwnPending) {
+                requireOpen();
+                return retryVoice(expected, allowOwnPending);
+            },
+            canStartVoice(expected) {
+                requireOpen();
+                return canStartVoice(expected);
+            },
+            finishVoice(expected, url) {
+                requireOpen();
+                return finishVoice(expected, url);
             },
             memory() {
                 requireOpen();

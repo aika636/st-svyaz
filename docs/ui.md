@@ -26,6 +26,8 @@ python3 -m http.server 8765 --bind 127.0.0.1
 
 Чтобы проверить отправку во время ответа, нажмите «Ответ персонажа», дождитесь первого пузыря и отправьте своё сообщение. Все оставшиеся пузыри сразу появятся перед ним.
 
+В `dev/voice.html` можно проверить голосовые с открытой и свёрнутой расшифровкой, ожидание, ошибку и повтор. `dev/voice.html?settings` показывает блок «Голосовые» с пробой. Оба режима используют локальный синтетический звук и подмену запроса TTS.
+
 ## Дерево экрана
 
 ```text
@@ -45,6 +47,11 @@ div.svz-screen [role=dialog] [data-svz-scheme=dark|light]
 │  │        ├─ div.svz-photo-frame (у фото персонажа)
 │  │        │  ├─ button.svz-photo-thumb → img.svz-img (готово)
 │  │        │  └─ span.svz-photo-status [role=status] и button.svz-retry-photo (при ошибке)
+│  │        ├─ div.svz-voice-frame (у голосового персонажа)
+│  │        │  ├─ button.svz-voice-play → span.svz-icon (если доступен звук)
+│  │        │  ├─ button.svz-voice-details [aria-expanded] → span.svz-voice-wave, span.svz-voice-duration или span.svz-voice-status
+│  │        │  └─ button.svz-retry-voice (при ошибке)
+│  │        ├─ div.svz-voice-transcript [hidden при свёрнутой расшифровке]
 │  │        ├─ div.svz-text (если есть текст)
 │  │        ├─ div.svz-file-name (для каждого документа, добавленного через ST)
 │  │        └─ span.svz-time
@@ -86,6 +93,11 @@ div.svz-screen [role=dialog] [data-svz-scheme=dark|light]
 | `.svz-photo--pending`, `.svz-photo--done`, `.svz-photo--failed` | Состояния пузыря фото персонажа. Ширина и высота кадра общие для всех трёх. При добавлении текста или вложений в заглушку через ST показывается обычный пузырь. |
 | `.svz-photo-frame`, `.svz-photo-status`, `.svz-retry-photo` | Кадр, текст ожидания или ошибки, кнопка «Повторить» высотой от 44 px. |
 | `.svz-photo-thumb`, `.svz-photo-viewer`, `.svz-photo-full`, `.svz-photo-close` | Кнопка с миниатюрой, окно просмотра, полноразмерное фото, кнопка закрытия. Общие для фото персонажа и пользователя. |
+| `.svz-msg--has-voice`, `.svz-voice--pending`, `.svz-voice--done`, `.svz-voice--failed` | Голосовой пузырь и состояния синтеза. Заглушка и готовый пузырь одной ширины и высоты, пока расшифровка скрыта. |
+| `.svz-voice-frame`, `.svz-voice-status`, `.svz-retry-voice` | Панель управления, ожидание или ошибка и кнопка ручного повтора. При несохранённом локальном звуке под проигрывателем есть строка состояния и кнопка, которая повторяет сохранение. |
+| `.svz-voice-play`, `.svz-voice-play--playing` | Кнопка проигрывания с масками ▶ и ⏸. Зона касания от 44×44 px. |
+| `.svz-voice-details`, `.svz-voice-wave`, `.svz-voice-duration`, `.svz-voice-transcript` | Кнопка расшифровки, декоративная волна, длительность и скрываемый текст. Волна не принимает ввод. |
+| `.svz-voice-settings` | Блок настроек голоса в панели ST. У флажка, полей и кнопок минимальная высота 44 px. Поле ключа готово к вводу замены. При сохранённом ключе доступны пометка и кнопка удаления. Под моделью без MP3 показывается причина, по которой недоступна проба. |
 | `.svz-file-name` | Имя документа из ST в обычном пузыре. |
 | `.svz-settings .checkbox_label` | Строка флажка с касанием по всей подписи. Высота от 44 px, содержимое выровнено по центру. |
 | `.svz-reset-memory` | Кнопка сброса памяти в панели настроек. |
@@ -129,6 +141,8 @@ div.svz-screen [role=dialog] [data-svz-scheme=dark|light]
 | `--svz-icon-size` | Размер рисунка иконки внутри кнопки. |
 | `--svz-icon-back`, `--svz-icon-attach`, `--svz-icon-emoji`, `--svz-icon-send`, `--svz-icon-down`, `--svz-icon-close` | SVG-маски кнопок «Назад», «Прикрепить фото», «Эмодзи», «Отправить», «Вниз», «Убрать фото». |
 | `--svz-icon-source` | Служебная привязка SVG-маски к конкретной кнопке. |
+| `--svz-voice-width`, `--svz-voice-wave-color`, `--svz-voice-play-bg` | Ширина голосового пузыря, цвет волны и фон кнопки проигрывания. |
+| `--svz-icon-play`, `--svz-icon-pause` | Маски проигрывания и паузы голосового. |
 | `--svz-tap` | Служебный минимум зоны касания (44 px). |
 | `--svz-vh`, `--svz-vtop` | Служебные высота и сдвиг видимой области при открытой клавиатуре. |
 
