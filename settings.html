@@ -122,6 +122,43 @@
                 <button type="button" class="menu_button" id="svz_notifications" aria-describedby="svz_notification_status">Включить уведомления</button>
                 <div><small id="svz_notification_status" role="status"></small></div>
             </fieldset>
+            <fieldset class="svz-appearance-settings">
+                <legend>Внешний вид и анимации</legend>
+                <label for="svz_ui_theme">Тема мессенджера</label>
+                <select class="text_pole" id="svz_ui_theme">
+                    <option value="telegram">Telegram</option>
+                    <option value="vk">ВКонтакте</option>
+                    <option value="cyberpunk">Cyberpunk 2077</option>
+                    <option value="f2f">Fears to Fathom (VHS Хоррор)</option>
+                    <option value="bunker">Бункер (Апокалипсис)</option>
+                    <option value="tlou">Споры (The Last of Us)</option>
+                    <option value="metro">Метро 2033</option>
+                    <option value="medieval">Воронья почта (Средневековье)</option>
+                    <option value="mystic">Гримуар (Мистика)</option>
+                    <option value="tavern">Таверна (цвета темы ST)</option>
+                </select>
+                <label for="svz_ui_color_mode">Режим палитры</label>
+                <select class="text_pole" id="svz_ui_color_mode">
+                    <option value="dark">Тёмный</option>
+                    <option value="light">Светлый (Telegram / ВКонтакте)</option>
+                </select>
+                <label class="checkbox_label">
+                    <input type="checkbox" id="svz_ui_animations">
+                    <span>Анимации (сообщения, голосовые, переходы)</span>
+                </label>
+                <label class="checkbox_label">
+                    <input type="checkbox" id="svz_ui_splash">
+                    <span>Экран загрузки при открытии</span>
+                </label>
+                <label class="checkbox_label">
+                    <input type="checkbox" id="svz_ui_fab">
+                    <span>Плавающая кнопка поверх таверны</span>
+                </label>
+                <label class="checkbox_label">
+                    <input type="checkbox" id="svz_ui_sounds">
+                    <span>Звуковые пинги в мессенджере</span>
+                </label>
+            </fieldset>
             <div class="menu_button menu_button_icon" id="svz_open">
                 <i class="fa-solid fa-comments"></i>
                 <span>Открыть переписку</span>

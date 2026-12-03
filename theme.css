@@ -1,46 +1,66 @@
-.svz-screen {
-    --svz-bg: var(--svz-bg-from-st, #1b1b1b);
-    --svz-surface: var(--SmartThemeBlurTintColor, #222);
-    --svz-text: var(--SmartThemeBodyColor, #ddd);
-    --svz-text-dim: color-mix(in srgb, var(--svz-text) 76%, transparent);
-    --svz-bubble-in: var(--SmartThemeBotMesBlurTintColor, #333);
-    --svz-bubble-out: var(--SmartThemeUserMesBlurTintColor, #2a3b4d);
+/* Палитры, геометрия, фоновые текстуры и диегетический декор 9 тем «Связи» */
+.svz-app,
+.svz-screen:not(.svz-screen--embedded),
+.svz-fab,
+.svz-splash,
+.svz-notify-banner {
+    --svz-bg: var(--svz-bg-from-st, #181b20);
+    --svz-bg-image: none;
+    --svz-bg-size: auto;
+    --svz-bg-position: center;
+    --svz-sidebar-bg: #1e2229;
+    --svz-surface: var(--SmartThemeBlurTintColor, #22262e);
+    --svz-surface-hover: rgb(255 255 255 / 7%);
+    --svz-text: var(--SmartThemeBodyColor, #e6edf3);
+    --svz-text-dim: color-mix(in srgb, var(--svz-text) 68%, transparent);
+    --svz-bubble-in: var(--SmartThemeBotMesBlurTintColor, #2a2f3a);
+    --svz-bubble-out: var(--SmartThemeUserMesBlurTintColor, #2b5278);
     --svz-bubble-in-text: var(--svz-text);
     --svz-bubble-out-text: var(--svz-text);
+    --svz-bubble-border: transparent;
     --svz-accent: var(--SmartThemeQuoteColor, #6aa9ff);
-    --svz-border: var(--SmartThemeBorderColor, #555);
-    --svz-input-bg: var(--SmartThemeBlurTintColor, #222);
+    --svz-accent-ink: #ffffff;
+    --svz-status-online-color: var(--svz-accent);
+    --svz-border: var(--SmartThemeBorderColor, rgb(255 255 255 / 11%));
+    --svz-input-bg: color-mix(in srgb, var(--svz-bg) 55%, var(--svz-surface));
+    --svz-day-bg: rgb(0 0 0 / 36%);
+    --svz-day-text: #ffffff;
+    --svz-online: #4ade80;
+    --svz-danger: #f43f5e;
+    --svz-blur: 0px;
 
-    --svz-font-family: var(--mainFontFamily, system-ui), sans-serif;
-    --svz-font-size: 16px;
-    --svz-font-size-small: 12px;
-    --svz-font-size-name: 16px;
-    --svz-radius-bubble: 10px;
-    --svz-radius-input: 8px;
+    --svz-font-family: var(--mainFontFamily, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter), sans-serif;
+    --svz-head-font: var(--svz-font-family);
+    --svz-font-size: 15px;
+    --svz-font-size-small: 11.5px;
+    --svz-font-size-name: 15.5px;
+    --svz-radius-bubble: 16px;
+    --svz-radius-input: 22px;
     --svz-radius-avatar: 50%;
-    --svz-radius-control: 8px;
+    --svz-radius-control: 12px;
     --svz-avatar-size: 40px;
-    --svz-attachment-size: 56px;
-    --svz-photo-width: 184px;
-    --svz-photo-height: 112px;
-    --svz-voice-width: 258px;
+    --svz-attachment-size: 58px;
+    --svz-photo-width: 240px;
+    --svz-photo-height: 150px;
+    --svz-voice-width: 278px;
     --svz-voice-wave-color: var(--svz-accent);
-    --svz-voice-play-bg: color-mix(in srgb, currentColor 12%, transparent);
-    --svz-bubble-max-width: 85%;
+    --svz-voice-play-bg: var(--svz-accent);
+    --svz-voice-play-ink: var(--svz-accent-ink);
+    --svz-bubble-max-width: min(76%, 540px);
 
-    --svz-feed-padding: 8px;
-    --svz-bubble-padding: 6px 10px;
+    --svz-feed-padding: 14px 18px;
+    --svz-bubble-padding: 9px 13px;
     --svz-message-gap: 3px;
-    --svz-series-gap: 9px;
-    --svz-jump-right: 12px;
-    --svz-jump-bottom: 8px;
+    --svz-series-gap: 11px;
+    --svz-jump-right: 16px;
+    --svz-jump-bottom: 14px;
 
-    --svz-shadow-bubble: none;
-    --svz-shadow-jump: 0 2px 6px rgb(0 0 0 / 18%);
+    --svz-shadow-bubble: 0 2px 6px rgb(0 0 0 / 18%);
+    --svz-shadow-jump: 0 4px 14px rgb(0 0 0 / 32%);
     --svz-typing-duration: 1.2s;
     --svz-typing-delay: 150ms;
 
-    --svz-icon-size: 22px;
+    --svz-icon-size: 21px;
     --svz-icon-back: url('./assets/icons/back.svg');
     --svz-icon-attach: url('./assets/icons/attach.svg');
     --svz-icon-emoji: url('./assets/icons/emoji.svg');
@@ -53,13 +73,1062 @@
     color: var(--svz-text);
     font-family: var(--svz-font-family);
     font-size: var(--svz-font-size);
-    line-height: 1.35;
+    line-height: 1.42;
     text-shadow: none;
 }
+
 @supports (color: rgb(from #000 r g b / 1)) {
-    .svz-screen { --svz-bg-from-st: rgb(from var(--SmartThemeBlurTintColor, #1b1b1b) r g b / 1); }
+    .svz-app[data-svz-theme="tavern"],
+    .svz-screen[data-svz-theme="tavern"] {
+        --svz-bg-from-st: rgb(from var(--SmartThemeBlurTintColor, #1b1b1b) r g b / 1);
+    }
 }
 
+/* =========================================================
+   1. TELEGRAM — ТОЧЬ-В-ТОЧЬ TELEGRAM DESKTOP / WEB K (DARK & LIGHT)
+   ========================================================= */
+[data-svz-theme="telegram"] {
+    --svz-bg: #0e1621;
+    --svz-bg-image:
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220' viewBox='0 0 220 220'%3E%3Cg fill='none' stroke='%236ab2f2' stroke-opacity='0.068' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M24 38l22-8-6 21-6-7-10-6z'/%3E%3Ccircle cx='126' cy='34' r='10'/%3E%3Cpath d='M121 34h10M126 29v10'/%3E%3Cpath d='M180 42c6-9 20-9 26 0-6 9-20 9-26 0z'/%3E%3Cpath d='M44 128c-8-10-20-2-20 10 0 11 20 22 20 22s20-11 20-22c0-12-12-20-20-10z'/%3E%3Cpath d='M104 94l4 9 9 4-9 4-4 9-4-9-9-4 9-4z'/%3E%3Cpath d='M168 118l16 0m-8-8v16m-10 38a16 16 0 1 1 20 16'/%3E%3Crect x='26' y='178' width='24' height='16' rx='4'/%3E%3Cpath d='M110 178l10-16 10 16z'/%3E%3Ccircle cx='186' cy='182' r='6'/%3E%3C/g%3E%3C/svg%3E"),
+        radial-gradient(circle at 15% 18%, rgb(38 112 184 / 16%), transparent 46%),
+        radial-gradient(circle at 86% 84%, rgb(54 105 155 / 14%), transparent 48%),
+        #0e1621;
+    --svz-bg-size: 220px 220px, cover, cover, auto;
+    --svz-sidebar-bg: #17212b;
+    --svz-surface: #17212b;
+    --svz-surface-hover: #202b36;
+    --svz-text: #f5f5f5;
+    --svz-text-dim: #7f91a4;
+    --svz-bubble-in: #182533;
+    --svz-bubble-out: #2b5278;
+    --svz-bubble-in-text: #f5f5f5;
+    --svz-bubble-out-text: #ffffff;
+    --svz-accent: #6ab2f2;
+    --svz-accent-ink: #ffffff;
+    --svz-status-online-color: #6ab2f2;
+    --svz-border: #0e1621;
+    --svz-input-bg: #17212b;
+    --svz-day-bg: rgb(16 25 36 / 68%);
+    --svz-day-text: #ffffff;
+    --svz-online: #6ab2f2;
+    --svz-radius-bubble: 12px;
+    --svz-radius-input: 0px;
+    --svz-shadow-bubble: 0 1px 2px rgb(0 0 0 / 22%);
+}
+
+[data-svz-theme="telegram"][data-svz-mode="light"] {
+    --svz-bg: #88b884;
+    --svz-bg-image:
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220' viewBox='0 0 220 220'%3E%3Cg fill='none' stroke='%23ffffff' stroke-opacity='0.24' stroke-width='1.55' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M24 38l22-8-6 21-6-7-10-6z'/%3E%3Ccircle cx='126' cy='34' r='10'/%3E%3Cpath d='M121 34h10M126 29v10'/%3E%3Cpath d='M180 42c6-9 20-9 26 0-6 9-20 9-26 0z'/%3E%3Cpath d='M44 128c-8-10-20-2-20 10 0 11 20 22 20 22s20-11 20-22c0-12-12-20-20-10z'/%3E%3Cpath d='M104 94l4 9 9 4-9 4-4 9-4-9-9-4 9-4z'/%3E%3Cpath d='M168 118l16 0m-8-8v16m-10 38a16 16 0 1 1 20 16'/%3E%3Crect x='26' y='178' width='24' height='16' rx='4'/%3E%3Cpath d='M110 178l10-16 10 16z'/%3E%3Ccircle cx='186' cy='182' r='6'/%3E%3C/g%3E%3C/svg%3E"),
+        radial-gradient(at 15% 15%, #dbddbb 0%, transparent 55%),
+        radial-gradient(at 88% 20%, #6ba587 0%, transparent 52%),
+        radial-gradient(at 78% 84%, #d5d88d 0%, transparent 55%),
+        radial-gradient(at 20% 82%, #72b08d 0%, transparent 55%),
+        linear-gradient(145deg, #b8cfa3 0%, #86b684 52%, #6ba186 100%);
+    --svz-bg-size: 220px 220px, cover, cover, cover, cover, cover;
+    --svz-sidebar-bg: #ffffff;
+    --svz-surface: #ffffff;
+    --svz-surface-hover: #f1f3f5;
+    --svz-text: #000000;
+    --svz-text-dim: #707579;
+    --svz-bubble-in: #ffffff;
+    --svz-bubble-out: #eeffde;
+    --svz-bubble-in-text: #000000;
+    --svz-bubble-out-text: #000000;
+    --svz-accent: #3390ec;
+    --svz-accent-ink: #ffffff;
+    --svz-status-online-color: #3390ec;
+    --svz-border: #dfe1e5;
+    --svz-input-bg: #ffffff;
+    --svz-day-bg: rgb(56 88 58 / 45%);
+    --svz-day-text: #ffffff;
+    --svz-online: #4fae4e;
+    --svz-shadow-bubble: 0 1px 2px rgb(16 35 47 / 15%);
+}
+
+[data-svz-theme="telegram"] .svz-hud-chip { display: none; }
+[data-svz-theme="telegram"] .svz-sb-tabs {
+    padding: 0 10px;
+    gap: 0;
+    border-bottom: 1px solid var(--svz-border);
+}
+[data-svz-theme="telegram"] .svz-sb-tab {
+    border-radius: 0;
+    padding: 10px 6px;
+    position: relative;
+}
+[data-svz-theme="telegram"] .svz-sb-tab.active {
+    background: transparent;
+    color: var(--svz-accent);
+}
+[data-svz-theme="telegram"] .svz-sb-tab.active::after {
+    content: "";
+    position: absolute;
+    left: 16%;
+    right: 16%;
+    bottom: 0;
+    height: 3px;
+    border-radius: 3px 3px 0 0;
+    background: var(--svz-accent);
+}
+[data-svz-theme="telegram"] .svz-dialog-list { padding: 4px 6px; gap: 1px; }
+[data-svz-theme="telegram"] .svz-dialog-item { border-radius: 10px; padding: 8px 10px; }
+[data-svz-theme="telegram"] .svz-dialog-item.active {
+    background: #2b5278;
+    color: #ffffff;
+}
+[data-svz-theme="telegram"][data-svz-mode="light"] .svz-dialog-item.active {
+    background: #3390ec;
+    color: #ffffff;
+}
+[data-svz-theme="telegram"] .svz-dialog-item.active .svz-dialog-snippet,
+[data-svz-theme="telegram"] .svz-dialog-item.active .svz-dialog-time { color: rgb(255 255 255 / 88%); }
+[data-svz-theme="telegram"] .svz-dialog-item.active .svz-dialog-pin {
+    background: rgb(255 255 255 / 22%);
+    color: #ffffff;
+}
+[data-svz-theme="telegram"] .svz-dialog-item.active .svz-dialog-unread {
+    background: #ffffff;
+    color: #3390ec;
+}
+[data-svz-theme="telegram"] .svz-msg--last .svz-bubble { position: relative; }
+[data-svz-theme="telegram"] .svz-msg--in.svz-msg--last .svz-bubble { border-bottom-left-radius: 3px; }
+[data-svz-theme="telegram"] .svz-msg--out.svz-msg--last .svz-bubble { border-bottom-right-radius: 3px; }
+[data-svz-theme="telegram"] .svz-msg--in.svz-msg--last .svz-bubble::after {
+    content: "";
+    position: absolute;
+    left: -6px;
+    bottom: 0;
+    width: 11px;
+    height: 15px;
+    background: var(--svz-bubble-in);
+    clip-path: path("M11 0 C11 8 6 13 0 15 L11 15 Z");
+}
+[data-svz-theme="telegram"] .svz-msg--out.svz-msg--last .svz-bubble::after {
+    content: "";
+    position: absolute;
+    right: -6px;
+    bottom: 0;
+    width: 11px;
+    height: 15px;
+    background: var(--svz-bubble-out);
+    clip-path: path("M0 0 C0 8 5 13 11 15 L0 15 Z");
+}
+[data-svz-theme="telegram"] .svz-msg--out .svz-time { color: #7da8d4; }
+[data-svz-theme="telegram"] .svz-msg--out .svz-read { color: #6ab3f3; }
+[data-svz-theme="telegram"][data-svz-mode="light"] .svz-msg--out .svz-time { color: #59a555; }
+[data-svz-theme="telegram"][data-svz-mode="light"] .svz-msg--out .svz-read { color: #4fae4e; }
+[data-svz-theme="telegram"] .svz-composer {
+    background: var(--svz-surface);
+    border-top: 1px solid var(--svz-border);
+}
+[data-svz-theme="telegram"] .svz-screen .svz-input {
+    border: 0;
+    background: transparent !important;
+    border-radius: 0;
+    padding: 10px 8px;
+    box-shadow: none !important;
+}
+[data-svz-theme="telegram"] .svz-screen .svz-input:focus { box-shadow: none !important; }
+[data-svz-theme="telegram"] .svz-send { background: #5288c1 !important; color: #ffffff !important; }
+[data-svz-theme="telegram"][data-svz-mode="light"] .svz-send { background: #3390ec !important; }
+
+/* =========================================================
+   2. ВКОНТАКТЕ — ТОЧЬ-В-ТОЧЬ VK WEB / VKUI (СВЕТЛАЯ И ТЁМНАЯ)
+   ========================================================= */
+[data-svz-theme="vk"] {
+    --svz-bg: #141414;
+    --svz-bg-image: none;
+    --svz-sidebar-bg: #222222;
+    --svz-surface: #222222;
+    --svz-surface-hover: #2c2d2e;
+    --svz-text: #e1e3e6;
+    --svz-text-dim: #76787a;
+    --svz-bubble-in: #333333;
+    --svz-bubble-out: #3e5066;
+    --svz-bubble-in-text: #e1e3e6;
+    --svz-bubble-out-text: #ffffff;
+    --svz-accent: #71aaeb;
+    --svz-accent-ink: #ffffff;
+    --svz-status-online-color: #71aaeb;
+    --svz-border: #363738;
+    --svz-input-bg: #292929;
+    --svz-day-bg: transparent;
+    --svz-day-text: #76787a;
+    --svz-online: #4bb34b;
+    --svz-radius-bubble: 18px;
+    --svz-radius-input: 10px;
+    --svz-shadow-bubble: none;
+}
+
+[data-svz-theme="vk"][data-svz-mode="light"] {
+    --svz-bg: #edeef0;
+    --svz-sidebar-bg: #ffffff;
+    --svz-surface: #ffffff;
+    --svz-surface-hover: #f5f6f8;
+    --svz-text: #000000;
+    --svz-text-dim: #818c99;
+    --svz-bubble-in: #ebedf0;
+    --svz-bubble-out: #cce4ff;
+    --svz-bubble-in-text: #000000;
+    --svz-bubble-out-text: #000000;
+    --svz-accent: #0077ff;
+    --svz-accent-ink: #ffffff;
+    --svz-status-online-color: #2688eb;
+    --svz-border: #dce1e6;
+    --svz-input-bg: #ffffff;
+    --svz-day-bg: transparent;
+    --svz-day-text: #818c99;
+    --svz-online: #4bb34b;
+}
+
+[data-svz-theme="vk"] .svz-hud-chip { display: none; }
+[data-svz-theme="vk"] .svz-sb-emblem {
+    background: #0077ff;
+    color: #ffffff;
+    border-radius: 9px;
+}
+[data-svz-theme="vk"] .svz-sb-tabs {
+    padding: 0 12px;
+    gap: 0;
+    border-bottom: 1px solid var(--svz-border);
+}
+[data-svz-theme="vk"] .svz-sb-tab {
+    border-radius: 0;
+    padding: 10px 6px;
+    position: relative;
+}
+[data-svz-theme="vk"] .svz-sb-tab.active {
+    background: transparent;
+    color: var(--svz-accent);
+}
+[data-svz-theme="vk"] .svz-sb-tab.active::after {
+    content: "";
+    position: absolute;
+    left: 14%;
+    right: 14%;
+    bottom: 0;
+    height: 2px;
+    border-radius: 2px 2px 0 0;
+    background: var(--svz-accent);
+}
+[data-svz-theme="vk"] .svz-dialog-list { padding: 4px 0; gap: 0; }
+[data-svz-theme="vk"] .svz-dialog-item {
+    border-radius: 0;
+    padding: 9px 14px;
+    border-left: 3px solid transparent;
+    position: relative;
+}
+[data-svz-theme="vk"] .svz-dialog-item::after {
+    content: "";
+    position: absolute;
+    left: 72px;
+    right: 14px;
+    bottom: 0;
+    height: 1px;
+    background: var(--svz-border);
+    opacity: 0.65;
+}
+[data-svz-theme="vk"] .svz-dialog-item.active {
+    background: #2e3033;
+    border-left-color: var(--svz-accent);
+}
+[data-svz-theme="vk"][data-svz-mode="light"] .svz-dialog-item.active {
+    background: #f0f2f5;
+}
+[data-svz-theme="vk"] .svz-dialog-online {
+    border: 2.5px solid var(--svz-surface);
+    width: 13px;
+    height: 13px;
+}
+[data-svz-theme="vk"] .svz-body,
+[data-svz-theme="vk"] .svz-stage,
+[data-svz-theme="vk"] .svz-screen--embedded::before {
+    background: var(--svz-surface);
+    background-image: none;
+}
+[data-svz-theme="vk"] .svz-day {
+    background: transparent;
+    backdrop-filter: none;
+    padding: 8px 0 4px;
+    font-weight: 500;
+    font-size: 12px;
+}
+[data-svz-theme="vk"] .svz-bubble { box-shadow: none; padding: 9px 14px; }
+[data-svz-theme="vk"] .svz-msg--out .svz-time { color: #9ab4d0; }
+[data-svz-theme="vk"][data-svz-mode="light"] .svz-msg--out .svz-time { color: #5b7fa6; }
+[data-svz-theme="vk"][data-svz-mode="light"] .svz-msg--out .svz-read { color: #0077ff; }
+[data-svz-theme="vk"] .svz-composer {
+    background: #1e1f20;
+    border-top: 1px solid var(--svz-border);
+}
+[data-svz-theme="vk"][data-svz-mode="light"] .svz-composer { background: #fafbfc; }
+@media (min-width: 860px) {
+    .svz-app[data-svz-theme="vk"] {
+        padding: 14px;
+        gap: 12px;
+        background: var(--svz-bg);
+    }
+    .svz-app[data-svz-theme="vk"] .svz-sidebar,
+    .svz-app[data-svz-theme="vk"] .svz-stage {
+        border-radius: 12px;
+        border: 1px solid var(--svz-border);
+        overflow: hidden;
+        background: var(--svz-surface);
+        box-shadow: 0 1px 4px rgb(0 0 0 / 10%);
+    }
+}
+
+/* =========================================================
+   3. CYBERPUNK 2077 — НАЙТ-СИТИ HOLO HUD
+   ========================================================= */
+[data-svz-theme="cyberpunk"] {
+    --svz-bg: #070306;
+    --svz-bg-image:
+        linear-gradient(rgb(255 42 85 / 5%) 1px, transparent 1px),
+        linear-gradient(90deg, rgb(255 42 85 / 5%) 1px, transparent 1px),
+        radial-gradient(circle at 80% 15%, rgb(255 42 85 / 16%), transparent 45%),
+        radial-gradient(circle at 15% 85%, rgb(0 240 255 / 10%), transparent 45%);
+    --svz-bg-size: 32px 32px, 32px 32px, cover, cover;
+    --svz-sidebar-bg: #0e060b;
+    --svz-surface: #13070d;
+    --svz-surface-hover: rgb(255 42 85 / 12%);
+    --svz-text: #e9faff;
+    --svz-text-dim: #ff6b88;
+    --svz-bubble-in: rgb(26 9 16 / 90%);
+    --svz-bubble-out: linear-gradient(135deg, rgb(0 78 92 / 86%), rgb(0 120 138 / 78%));
+    --svz-bubble-in-text: #ffe5ec;
+    --svz-bubble-out-text: #e6fcff;
+    --svz-bubble-border: rgb(255 42 85 / 55%);
+    --svz-accent: #00f0ff;
+    --svz-accent-ink: #041318;
+    --svz-status-online-color: #fcee0a;
+    --svz-border: rgb(255 42 85 / 38%);
+    --svz-input-bg: #090407;
+    --svz-day-bg: rgb(255 42 85 / 18%);
+    --svz-day-text: #fcee0a;
+    --svz-online: #fcee0a;
+    --svz-danger: #ff2a55;
+    --svz-radius-bubble: 0px;
+    --svz-radius-input: 0px;
+    --svz-radius-avatar: 2px;
+    --svz-radius-control: 0px;
+    --svz-font-family: "Rajdhani", "Segoe UI", "Consolas", sans-serif;
+    --svz-head-font: "Consolas", "Cascadia Mono", sans-serif;
+}
+
+[data-svz-theme="cyberpunk"] .svz-bubble,
+[data-svz-theme="cyberpunk"] .svz-act-btn,
+[data-svz-theme="cyberpunk"] .svz-choice-chip,
+[data-svz-theme="cyberpunk"] .svz-notify-banner {
+    clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
+    border: 1px solid var(--svz-bubble-border);
+}
+[data-svz-theme="cyberpunk"] .svz-msg--in .svz-bubble { border-left: 3px solid #ff2a55; }
+[data-svz-theme="cyberpunk"] .svz-msg--out .svz-bubble { border-color: rgb(0 240 255 / 55%); border-right: 3px solid #00f0ff; }
+[data-svz-theme="cyberpunk"] .svz-send {
+    background: #fcee0a !important;
+    color: #0b0600 !important;
+    border-radius: 0 !important;
+    clip-path: polygon(7px 0, 100% 0, 100% calc(100% - 7px), calc(100% - 7px) 100%, 0 100%, 0 7px);
+}
+[data-svz-theme="cyberpunk"] .svz-hud-chip {
+    color: #fcee0a;
+    border-color: rgb(252 238 10 / 45%);
+    background: rgb(252 238 10 / 8%);
+}
+[data-svz-theme="cyberpunk"] .svz-fx-a {
+    position: absolute; top: 12px; left: 12px; width: 28px; height: 28px;
+    border-top: 2px solid rgb(255 42 85 / 60%); border-left: 2px solid rgb(255 42 85 / 60%);
+}
+[data-svz-theme="cyberpunk"] .svz-fx-b {
+    position: absolute; bottom: 12px; right: 12px; width: 28px; height: 28px;
+    border-bottom: 2px solid rgb(0 240 255 / 60%); border-right: 2px solid rgb(0 240 255 / 60%);
+}
+[data-svz-theme="cyberpunk"] .svz-cyber-tag {
+    position: absolute; top: 12px; right: 14px; font-family: var(--svz-head-font);
+    font-size: 10px; letter-spacing: 0.1em; color: rgb(0 240 255 / 42%);
+}
+
+/* =========================================================
+   3.5 FEARS TO FATHOM — НОЧНОЙ VHS-ХОРРОР И СМС В ТЕМНОТЕ
+   ========================================================= */
+[data-svz-theme="f2f"] {
+    --svz-bg: #070a11;
+    --svz-bg-image:
+        radial-gradient(ellipse at 54% 50%, rgb(8 11 18 / 66%) 0%, rgb(8 11 18 / 46%) 55%, rgb(5 7 12 / 24%) 100%),
+        url('./assets/themes/f2f-bg.jpg');
+    --svz-bg-size: cover, cover;
+    --svz-bg-position: center, center;
+    --svz-sidebar-bg: #0a0e16;
+    --svz-surface: rgb(13 17 26 / 90%);
+    --svz-surface-hover: rgb(79 140 255 / 12%);
+    --svz-text: #e2e8f0;
+    --svz-text-dim: #7b8aa1;
+    --svz-bubble-in: rgb(27 33 46 / 92%);
+    --svz-bubble-out: linear-gradient(135deg, #2563eb, #1d4ed8);
+    --svz-bubble-in-text: #e2e8f0;
+    --svz-bubble-out-text: #f8fafc;
+    --svz-bubble-border: rgb(148 163 184 / 20%);
+    --svz-accent: #4f8cff;
+    --svz-accent-ink: #ffffff;
+    --svz-status-online-color: #60a5fa;
+    --svz-border: rgb(148 163 184 / 16%);
+    --svz-input-bg: rgb(10 14 22 / 90%);
+    --svz-day-bg: rgb(13 18 28 / 86%);
+    --svz-day-text: #94a3b8;
+    --svz-online: #22c55e;
+    --svz-danger: #ef4444;
+    --svz-blur: 10px;
+    --svz-radius-bubble: 16px;
+    --svz-radius-input: 18px;
+}
+
+[data-svz-theme="f2f"] .svz-bubble {
+    border: 1px solid var(--svz-bubble-border);
+    backdrop-filter: blur(8px);
+}
+[data-svz-theme="f2f"] .svz-msg--out .svz-bubble {
+    border-color: rgb(96 165 250 / 35%);
+}
+[data-svz-theme="f2f"] .svz-hud-chip {
+    color: #93c5fd;
+    border-color: rgb(79 140 255 / 35%);
+    background: rgb(15 23 42 / 75%);
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+[data-svz-theme="f2f"] .svz-f2f-vignette {
+    position: absolute;
+    inset: 0;
+    background: repeating-linear-gradient(0deg, rgb(255 255 255 / 1.5%) 0px, rgb(255 255 255 / 1.5%) 1px, transparent 1px, transparent 4px);
+    box-shadow: inset 0 0 95px rgb(0 0 0 / 78%);
+}
+[data-svz-theme="f2f"] .svz-f2f-scan {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 18px;
+    background: linear-gradient(180deg, transparent, rgb(148 197 255 / 7%), transparent);
+    animation: svz-vhs-scan 7.5s linear infinite;
+}
+[data-svz-theme="f2f"] .svz-f2f-rec {
+    position: absolute;
+    top: 10px;
+    right: 14px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    border-radius: 4px;
+    background: rgb(8 11 18 / 72%);
+    border: 1px solid rgb(239 68 68 / 30%);
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: rgb(226 232 240 / 78%);
+}
+[data-svz-theme="f2f"] .svz-f2f-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #ef4444;
+    box-shadow: 0 0 8px #ef4444;
+    animation: svz-rec-blink 1.4s steps(2, start) infinite;
+}
+[data-svz-theme="f2f"] .svz-sb-f2f {
+    position: absolute;
+    bottom: 6px;
+    right: 10px;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 9px;
+    letter-spacing: 0.1em;
+    color: rgb(148 163 184 / 24%);
+}
+@keyframes svz-rec-blink {
+    0%, 49% { opacity: 1; }
+    50%, 100% { opacity: 0.25; }
+}
+@keyframes svz-vhs-scan {
+    0% { transform: translateY(-24px); }
+    100% { transform: translateY(100dvh); }
+}
+
+/* =========================================================
+   4. БУНКЕР (АПОКАЛИПСИС 1 — ЗЕЛЁНЫЙ CRT-ТЕРМИНАЛ УБЕЖИЩА)
+   ========================================================= */
+[data-svz-theme="bunker"] {
+    --svz-bg: #040905;
+    --svz-bg-image:
+        repeating-linear-gradient(0deg, rgb(92 255 130 / 4.5%) 0px, rgb(92 255 130 / 4.5%) 1px, transparent 1px, transparent 3px),
+        linear-gradient(rgb(92 255 130 / 4%) 1px, transparent 1px),
+        linear-gradient(90deg, rgb(92 255 130 / 4%) 1px, transparent 1px),
+        radial-gradient(circle at 50% 45%, rgb(22 52 28 / 45%), #020503 85%);
+    --svz-bg-size: auto, 28px 28px, 28px 28px, cover;
+    --svz-sidebar-bg: #060f08;
+    --svz-surface: #08150b;
+    --svz-surface-hover: rgb(92 255 130 / 10%);
+    --svz-text: #8dffaa;
+    --svz-text-dim: #4aa863;
+    --svz-bubble-in: rgb(10 28 14 / 92%);
+    --svz-bubble-out: rgb(32 48 16 / 90%);
+    --svz-bubble-in-text: #b7ffc9;
+    --svz-bubble-out-text: #ffe4a1;
+    --svz-bubble-border: rgb(92 255 130 / 32%);
+    --svz-accent: #5cff82;
+    --svz-accent-ink: #031206;
+    --svz-status-online-color: #5cff82;
+    --svz-border: rgb(92 255 130 / 28%);
+    --svz-input-bg: #030704;
+    --svz-day-bg: rgb(10 30 14 / 90%);
+    --svz-day-text: #ffb020;
+    --svz-online: #5cff82;
+    --svz-danger: #ffb020;
+    --svz-font-family: ui-monospace, "Cascadia Mono", "Consolas", monospace;
+    --svz-head-font: var(--svz-font-family);
+    --svz-radius-bubble: 4px;
+    --svz-radius-input: 4px;
+    --svz-radius-avatar: 4px;
+    --svz-radius-control: 4px;
+}
+
+[data-svz-theme="bunker"] .svz-bubble { border: 1px solid var(--svz-bubble-border); }
+[data-svz-theme="bunker"] .svz-msg--out .svz-bubble { border-color: rgb(255 176 32 / 42%); }
+[data-svz-theme="bunker"] .svz-hud-chip { color: #ffb020; border-color: rgb(255 176 32 / 38%); }
+
+/* =========================================================
+   5. THE LAST OF US — РАЗРУШЕННЫЙ БЕТОН, ПЛЮЩ, ПАПОРОТНИК И СПОРЫ
+   ========================================================= */
+[data-svz-theme="tlou"] {
+    --svz-bg: #0d130e;
+    --svz-bg-image:
+        radial-gradient(ellipse at 50% 50%, rgb(11 16 12 / 70%) 0%, rgb(11 16 12 / 46%) 54%, rgb(10 15 11 / 14%) 100%),
+        url('./assets/themes/tlou-bg.jpg');
+    --svz-bg-size: cover, cover;
+    --svz-bg-position: center, center;
+    --svz-sidebar-bg: #111912;
+    --svz-surface: rgb(19 27 20 / 88%);
+    --svz-surface-hover: rgb(138 176 112 / 14%);
+    --svz-text: #eae6dc;
+    --svz-text-dim: #a5b09c;
+    --svz-bubble-in: rgb(22 34 25 / 86%);
+    --svz-bubble-out: linear-gradient(135deg, rgb(84 67 46 / 92%), rgb(108 86 58 / 90%));
+    --svz-bubble-in-text: #eef1e8;
+    --svz-bubble-out-text: #faf4e6;
+    --svz-bubble-border: rgb(130 170 110 / 32%);
+    --svz-accent: #90b77d;
+    --svz-accent-ink: #121c10;
+    --svz-status-online-color: #a3d977;
+    --svz-border: rgb(130 170 110 / 24%);
+    --svz-input-bg: rgb(14 20 15 / 86%);
+    --svz-day-bg: rgb(24 31 23 / 86%);
+    --svz-day-text: #d4a373;
+    --svz-online: #84cc16;
+    --svz-danger: #ef4444;
+    --svz-blur: 14px;
+    --svz-radius-bubble: 12px;
+    --svz-radius-input: 12px;
+}
+
+[data-svz-theme="tlou"] .svz-sidebar {
+    background:
+        linear-gradient(180deg, rgb(14 21 15 / 86%), rgb(12 18 13 / 92%)),
+        url('./assets/themes/tlou-bg.jpg') left center / cover;
+}
+[data-svz-theme="tlou"] .svz-bubble {
+    border: 1px solid var(--svz-bubble-border);
+    backdrop-filter: blur(10px);
+}
+[data-svz-theme="tlou"] .svz-msg--out .svz-bubble { border-color: rgb(212 163 115 / 42%); }
+[data-svz-theme="tlou"] .svz-day {
+    border-radius: 4px;
+    border: 1px dashed rgb(212 163 115 / 44%);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    font-size: 11px;
+}
+[data-svz-theme="tlou"] .svz-hud-chip {
+    color: #c2dcb0;
+    border-color: rgb(144 183 125 / 42%);
+    background: rgb(42 62 39 / 45%);
+}
+[data-svz-theme="tlou"] .svz-tlou-rays {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(126deg, rgb(232 214 150 / 13%) 0%, rgb(212 190 120 / 5%) 28%, transparent 56%);
+    animation: svz-sunbeam-breathe 8s ease-in-out infinite alternate;
+}
+[data-svz-theme="tlou"] .svz-tlou-firefly {
+    position: absolute;
+    left: 50%;
+    top: 48%;
+    width: 110px;
+    height: 110px;
+    transform: translate(-50%, -50%);
+    color: rgb(212 163 115 / 9%);
+}
+[data-svz-theme="tlou"] .svz-fx-crack {
+    display: block;
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 190px;
+    height: 190px;
+    color: rgb(255 255 255 / 17%);
+}
+[data-svz-theme="tlou"] .svz-tlou-spore {
+    position: absolute;
+    border-radius: 50%;
+    background: rgb(230 205 135 / 55%);
+    box-shadow: 0 0 10px rgb(230 205 135 / 65%);
+    animation: svz-tlou-spore-float 11s ease-in-out infinite;
+}
+[data-svz-theme="tlou"] .svz-tlou-spore.s1 { width: 5px; height: 5px; left: 16%; bottom: 18%; filter: blur(0.6px); }
+[data-svz-theme="tlou"] .svz-tlou-spore.s2 { width: 3px; height: 3px; left: 26%; bottom: 44%; animation-delay: 2s; animation-duration: 13s; }
+[data-svz-theme="tlou"] .svz-tlou-spore.s3 { width: 7px; height: 7px; left: 36%; bottom: 12%; filter: blur(1.6px); animation-delay: 4s; animation-duration: 15s; opacity: 0.45; }
+[data-svz-theme="tlou"] .svz-tlou-spore.s4 { width: 4px; height: 4px; left: 48%; bottom: 30%; animation-delay: 1.5s; animation-duration: 10s; }
+[data-svz-theme="tlou"] .svz-tlou-spore.s5 { width: 6px; height: 6px; left: 64%; bottom: 16%; filter: blur(1.2px); animation-delay: 3.5s; animation-duration: 14s; }
+[data-svz-theme="tlou"] .svz-tlou-spore.s6 { width: 3px; height: 3px; left: 76%; bottom: 48%; animation-delay: 5.5s; animation-duration: 12s; }
+[data-svz-theme="tlou"] .svz-tlou-spore.s7 { width: 4.5px; height: 4.5px; left: 22%; bottom: 62%; filter: blur(0.8px); animation-delay: 6.5s; animation-duration: 16s; }
+
+@keyframes svz-sunbeam-breathe {
+    from { opacity: 0.72; }
+    to { opacity: 1; }
+}
+@keyframes svz-tlou-spore-float {
+    0% { transform: translate(0, 0) scale(0.85); opacity: 0; }
+    20% { opacity: 0.78; }
+    55% { transform: translate(18px, -72px) scale(1.05); opacity: 0.65; }
+    100% { transform: translate(-12px, -150px) scale(0.95); opacity: 0; }
+}
+
+/* =========================================================
+   6. МЕТРО 2033 — ТОННЕЛЬ, РАЦИЯ «СПАРТА» И ЧАСЫ АРТЁМА
+   ========================================================= */
+[data-svz-theme="metro"] {
+    --svz-bg: #110f0e;
+    --svz-bg-image:
+        linear-gradient(180deg, rgb(14 12 10 / 50%), rgb(10 9 8 / 68%)),
+        url('./assets/themes/metro-bg.jpg');
+    --svz-bg-size: cover, cover;
+    --svz-bg-position: center, center;
+    --svz-sidebar-bg: #161412;
+    --svz-surface: rgb(25 22 19 / 90%);
+    --svz-surface-hover: rgb(255 123 41 / 12%);
+    --svz-text: #f3e4d2;
+    --svz-text-dim: #b59d84;
+    --svz-bubble-in: rgb(27 24 21 / 92%);
+    --svz-bubble-out: linear-gradient(135deg, rgb(64 37 17 / 94%), rgb(86 49 22 / 92%));
+    --svz-bubble-in-text: #f3e4d2;
+    --svz-bubble-out-text: #fff3e3;
+    --svz-bubble-border: rgb(255 128 45 / 34%);
+    --svz-accent: #ff7b29;
+    --svz-accent-ink: #1a0b02;
+    --svz-status-online-color: #38bdf8;
+    --svz-border: rgb(255 123 41 / 28%);
+    --svz-input-bg: #100e0c;
+    --svz-day-bg: rgb(26 22 18 / 92%);
+    --svz-day-text: #ff9442;
+    --svz-online: #38bdf8;
+    --svz-danger: #ef4444;
+    --svz-font-family: "Cascadia Mono", "Consolas", "Segoe UI", monospace;
+    --svz-head-font: var(--svz-font-family);
+    --svz-radius-bubble: 5px;
+    --svz-radius-input: 6px;
+    --svz-radius-avatar: 6px;
+    --svz-radius-control: 6px;
+}
+
+[data-svz-theme="metro"] .svz-bubble {
+    border: 1px solid var(--svz-bubble-border);
+    box-shadow: inset 0 1px 0 rgb(255 200 140 / 8%), 0 3px 10px rgb(0 0 0 / 45%);
+}
+[data-svz-theme="metro"] .svz-msg--in .svz-bubble { border-left: 3px solid #ff7b29; }
+[data-svz-theme="metro"] .svz-msg--out .svz-bubble { border-right: 3px solid #38bdf8; }
+[data-svz-theme="metro"] .svz-day {
+    border-radius: 4px;
+    border: 1px solid rgb(255 123 41 / 38%);
+    text-shadow: 0 0 8px rgb(255 106 0 / 50%);
+    letter-spacing: 0.06em;
+}
+[data-svz-theme="metro"] .svz-hud-chip {
+    color: #38bdf8;
+    border-color: rgb(56 189 248 / 45%);
+    background: rgb(56 189 248 / 10%);
+    box-shadow: 0 0 10px rgb(56 189 248 / 24%);
+}
+[data-svz-theme="metro"] .svz-send {
+    background: linear-gradient(180deg, #ff8b30, #c85210) !important;
+    color: #160902 !important;
+    border-radius: 6px !important;
+    border: 1px solid rgb(255 190 120 / 35%) !important;
+}
+[data-svz-theme="metro"] .svz-metro-mask {
+    position: absolute;
+    inset: 0;
+    box-shadow: inset 0 0 90px rgb(0 0 0 / 85%), inset 0 0 24px rgb(0 0 0 / 90%);
+}
+[data-svz-theme="metro"] .svz-metro-lamp {
+    position: absolute;
+    top: -40px;
+    left: 6%;
+    width: 220px;
+    height: 180px;
+    background: radial-gradient(circle, rgb(255 138 43 / 18%), transparent 68%);
+    animation: svz-lamp-flicker 5.5s infinite;
+}
+[data-svz-theme="metro"] .svz-metro-map {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: min(380px, 76%);
+    height: min(380px, 76%);
+    transform: translate(-50%, -50%);
+    color: rgb(255 140 50 / 8%);
+}
+[data-svz-theme="metro"] .svz-metro-watch {
+    position: absolute;
+    top: 10px;
+    right: 14px;
+    padding: 7px 11px;
+    border-radius: 8px;
+    background: linear-gradient(160deg, rgb(32 29 26 / 92%), rgb(16 14 12 / 94%));
+    border: 1px solid rgb(255 138 43 / 38%);
+    box-shadow: 0 6px 18px rgb(0 0 0 / 60%), inset 0 1px 0 rgb(255 255 255 / 10%);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+@media (max-width: 559px) {
+    [data-svz-theme="metro"] .svz-metro-watch { display: none; }
+}
+[data-svz-theme="metro"] .svz-metro-watch-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+[data-svz-theme="metro"] .svz-metro-led {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #38bdf8;
+    box-shadow: 0 0 10px #38bdf8, 0 0 4px #ffffff;
+    animation: svz-led-pulse 2.2s ease-in-out infinite;
+}
+[data-svz-theme="metro"] .svz-metro-nixie {
+    font-family: var(--svz-font-family);
+    font-size: 16px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    color: #ff8c2b;
+    text-shadow: 0 0 10px rgb(255 115 0 / 80%);
+}
+[data-svz-theme="metro"] .svz-metro-watch-meta {
+    display: flex;
+    gap: 10px;
+    font-size: 9.5px;
+    letter-spacing: 0.04em;
+    color: #b59d84;
+}
+[data-svz-theme="metro"] .svz-sb-rivets {
+    position: absolute;
+    inset: 6px;
+    pointer-events: none;
+}
+[data-svz-theme="metro"] .svz-sb-rivets span {
+    position: absolute;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: rgb(255 123 41 / 30%);
+}
+[data-svz-theme="metro"] .svz-sb-rivets span:first-child { bottom: 6px; left: 6px; }
+[data-svz-theme="metro"] .svz-sb-rivets span:last-child { bottom: 6px; right: 6px; }
+[data-svz-theme="metro"] .svz-metro-dust {
+    position: absolute;
+    width: 14px;
+    height: 1.5px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, transparent, rgb(214 196 176 / 45%), transparent);
+    animation: svz-metro-draft 6.8s linear infinite;
+}
+[data-svz-theme="metro"] .svz-metro-dust.d1 { top: 22%; left: -24px; animation-duration: 5.5s; }
+[data-svz-theme="metro"] .svz-metro-dust.d2 { top: 41%; left: -24px; width: 10px; animation-delay: 1.2s; animation-duration: 7.2s; }
+[data-svz-theme="metro"] .svz-metro-dust.d3 { top: 58%; left: -24px; width: 18px; animation-delay: 2.6s; animation-duration: 6.1s; }
+[data-svz-theme="metro"] .svz-metro-dust.d4 { top: 74%; left: -24px; animation-delay: 0.7s; animation-duration: 8.1s; }
+[data-svz-theme="metro"] .svz-metro-dust.d5 { top: 33%; left: -24px; width: 8px; animation-delay: 3.9s; animation-duration: 6.4s; }
+[data-svz-theme="metro"] .svz-metro-dust.d6 { top: 84%; left: -24px; width: 12px; animation-delay: 4.8s; animation-duration: 7.4s; }
+
+@keyframes svz-metro-draft {
+    0% { transform: translate(0, 0); opacity: 0; }
+    15% { opacity: 0.55; }
+    85% { opacity: 0.42; }
+    100% { transform: translate(calc(100vw + 40px), 18px); opacity: 0; }
+}
+
+@keyframes svz-lamp-flicker {
+    0%, 92%, 100% { opacity: 0.9; }
+    94% { opacity: 0.45; }
+    96% { opacity: 0.95; }
+    98% { opacity: 0.55; }
+}
+@keyframes svz-led-pulse {
+    0%, 100% { opacity: 1; box-shadow: 0 0 10px #38bdf8, 0 0 4px #ffffff; }
+    50% { opacity: 0.65; box-shadow: 0 0 4px #38bdf8; }
+}
+
+/* =========================================================
+   7. ВОРОНЬЯ ПОЧТА — СРЕДНЕВЕКОВЬЕ (ИЛЛЮМИНИРОВАННЫЙ МАНУСКРИПТ + СУРГУЧ)
+   ========================================================= */
+[data-svz-theme="medieval"] {
+    --svz-bg: #160e08;
+    --svz-bg-image:
+        linear-gradient(180deg, rgb(18 11 6 / 40%), rgb(14 8 4 / 62%)),
+        url('./assets/themes/medieval-bg.jpg');
+    --svz-bg-size: cover, cover;
+    --svz-bg-position: center, center;
+    --svz-sidebar-bg: #1c110a;
+    --svz-surface: rgb(32 20 12 / 92%);
+    --svz-surface-hover: rgb(212 175 55 / 12%);
+    --svz-text: #f3e4c8;
+    --svz-text-dim: #c3a474;
+    --svz-bubble-in: #efe0bc;
+    --svz-bubble-out: #e6cca0;
+    --svz-bubble-in-text: #241409;
+    --svz-bubble-out-text: #221308;
+    --svz-bubble-border: #a68249;
+    --svz-accent: #d4a64a;
+    --svz-accent-ink: #1e1206;
+    --svz-status-online-color: #f3c868;
+    --svz-border: rgb(212 166 74 / 32%);
+    --svz-input-bg: #150d07;
+    --svz-day-bg: rgb(30 18 10 / 88%);
+    --svz-day-text: #e9c77b;
+    --svz-online: #e9c77b;
+    --svz-danger: #9f1d24;
+    --svz-font-family: Georgia, "Palatino Linotype", "Book Antiqua", serif;
+    --svz-head-font: Georgia, "Times New Roman", serif;
+    --svz-radius-bubble: 4px;
+    --svz-radius-input: 8px;
+    --svz-radius-avatar: 50%;
+    --svz-shadow-bubble: 0 5px 16px rgb(0 0 0 / 46%);
+}
+
+[data-svz-theme="medieval"] .svz-sidebar {
+    box-shadow: inset -1px 0 0 rgb(212 166 74 / 22%);
+}
+[data-svz-theme="medieval"] .svz-sb-filigree {
+    position: absolute;
+    top: 4px;
+    left: 4px;
+    width: 68px;
+    height: 68px;
+    color: #d4a64a;
+}
+[data-svz-theme="medieval"] .svz-med-candle {
+    position: absolute;
+    top: -40px;
+    right: -40px;
+    width: 300px;
+    height: 300px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgb(255 186 74 / 24%), rgb(255 140 30 / 8%) 46%, transparent 72%);
+    animation: svz-candle-flicker 3.6s ease-in-out infinite alternate;
+}
+[data-svz-theme="medieval"] .svz-med-corner {
+    position: absolute;
+    width: 74px;
+    height: 74px;
+    color: rgb(212 166 74 / 45%);
+}
+[data-svz-theme="medieval"] .svz-med-corner svg { width: 100%; height: 100%; display: block; }
+[data-svz-theme="medieval"] .svz-med-corner--tl { top: 8px; left: 8px; }
+[data-svz-theme="medieval"] .svz-med-corner--tr { top: 8px; right: 8px; transform: scaleX(-1); }
+[data-svz-theme="medieval"] .svz-med-corner--bl { bottom: 8px; left: 8px; transform: scaleY(-1); }
+[data-svz-theme="medieval"] .svz-med-corner--br { bottom: 8px; right: 8px; transform: scale(-1, -1); }
+[data-svz-theme="medieval"] .svz-med-crest {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 170px;
+    height: 170px;
+    transform: translate(-50%, -50%);
+    color: rgb(212 166 74 / 12%);
+}
+[data-svz-theme="medieval"] .svz-med-ember {
+    position: absolute;
+    width: 2.5px;
+    height: 7px;
+    border-radius: 999px;
+    background: linear-gradient(180deg, #fff1b8, #ff9d2e);
+    box-shadow: 0 0 8px #ff841a;
+    animation: svz-medieval-ember 5.8s ease-out infinite;
+}
+[data-svz-theme="medieval"] .svz-med-ember.e1 { right: 6%; top: 34%; }
+[data-svz-theme="medieval"] .svz-med-ember.e2 { right: 12%; top: 44%; height: 5px; animation-delay: 1.4s; animation-duration: 6.4s; }
+[data-svz-theme="medieval"] .svz-med-ember.e3 { right: 4%; top: 52%; animation-delay: 2.8s; animation-duration: 5.2s; }
+[data-svz-theme="medieval"] .svz-med-ember.e4 { right: 16%; top: 38%; width: 2px; height: 5px; animation-delay: 3.9s; animation-duration: 6.9s; }
+[data-svz-theme="medieval"] .svz-med-ember.e5 { right: 9%; top: 62%; animation-delay: 4.9s; animation-duration: 7.4s; }
+
+@keyframes svz-medieval-ember {
+    0% { transform: translate(0, 0) rotate(6deg) scale(1); opacity: 0; }
+    15% { opacity: 0.9; }
+    55% { transform: translate(-18px, -78px) rotate(-14deg) scale(0.85); opacity: 0.72; }
+    100% { transform: translate(10px, -175px) rotate(10deg) scale(0.35); opacity: 0; }
+}
+
+[data-svz-theme="medieval"] .svz-msg--in .svz-bubble {
+    background:
+        linear-gradient(168deg, rgb(250 240 216 / 78%), rgb(235 212 168 / 84%)),
+        url('./assets/themes/medieval-parchment.jpg') center/cover;
+    border: 1px solid #b48d52;
+    box-shadow: 0 5px 16px rgb(0 0 0 / 45%), inset 0 0 0 2px rgb(255 247 228 / 45%), inset 0 0 18px rgb(138 92 36 / 22%);
+}
+[data-svz-theme="medieval"] .svz-msg--out .svz-bubble {
+    background:
+        linear-gradient(168deg, rgb(242 222 178 / 80%), rgb(222 188 130 / 88%)),
+        url('./assets/themes/medieval-parchment.jpg') center/cover;
+    border: 1px solid #9f793f;
+    border-right: 3px solid #9f1d24;
+    box-shadow: 0 5px 16px rgb(0 0 0 / 45%), inset 0 0 18px rgb(138 92 36 / 22%);
+}
+[data-svz-theme="medieval"] .svz-day {
+    border: 1px solid rgb(212 166 74 / 42%);
+    border-radius: 4px;
+    padding: 4px 16px;
+}
+[data-svz-theme="medieval"] .svz-day::before,
+[data-svz-theme="medieval"] .svz-day::after {
+    content: " ✦ ";
+    color: #d4a64a;
+}
+[data-svz-theme="medieval"] .svz-time { color: #5c3d22; opacity: 0.9; }
+[data-svz-theme="medieval"] .svz-read { color: #9f1d24; }
+[data-svz-theme="medieval"] .svz-msg--in.svz-msg--last .svz-bubble { position: relative; }
+[data-svz-theme="medieval"] .svz-msg--in.svz-msg--last .svz-bubble::after {
+    content: "✦";
+    position: absolute;
+    left: -9px;
+    bottom: -7px;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #d42d37, #720f15);
+    border: 1px solid rgb(246 213 152 / 55%);
+    color: #f6d598;
+    font-size: 11px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 3px 8px rgb(0 0 0 / 55%);
+}
+[data-svz-theme="medieval"] .svz-send {
+    background: radial-gradient(circle at 35% 30%, #cf2b35, #7e1118) !important;
+    color: #f9e6bf !important;
+    border: 1px solid rgb(233 199 123 / 55%) !important;
+}
+[data-svz-theme="medieval"] .svz-voice-play { background: #9f1d24; color: #f9e6bf; }
+[data-svz-theme="medieval"] .svz-voice-duration,
+[data-svz-theme="medieval"] .svz-voice-transcript { color: #3a2614; }
+
+@keyframes svz-candle-flicker {
+    0% { opacity: 0.85; transform: scale(0.98); }
+    50% { opacity: 1; transform: scale(1.03); }
+    100% { opacity: 0.9; transform: scale(1); }
+}
+
+/* =========================================================
+   8. ГРИМУАР — ЗВЁЗДНЫЙ ФОЛИАНТ, АСТРОЛЯБИЯ И МЕРЦАЮЩИЕ РУНЫ
+   ========================================================= */
+[data-svz-theme="mystic"] {
+    --svz-bg: #0a0514;
+    --svz-bg-image:
+        radial-gradient(ellipse at 50% 50%, rgb(13 7 26 / 70%) 0%, rgb(11 6 22 / 44%) 56%, rgb(9 4 18 / 18%) 100%),
+        url('./assets/themes/mystic-bg.jpg');
+    --svz-bg-size: cover, cover;
+    --svz-bg-position: center, center;
+    --svz-sidebar-bg: #120822;
+    --svz-surface: rgb(22 12 38 / 88%);
+    --svz-surface-hover: rgb(212 175 55 / 12%);
+    --svz-text: #efe7f7;
+    --svz-text-dim: #baa2d1;
+    --svz-bubble-in: rgb(30 18 50 / 84%);
+    --svz-bubble-out: linear-gradient(135deg, rgb(84 32 142 / 88%), rgb(120 42 182 / 84%));
+    --svz-bubble-in-text: #efe7f7;
+    --svz-bubble-out-text: #faf5ff;
+    --svz-bubble-border: rgb(212 175 55 / 34%);
+    --svz-accent: #d4af37;
+    --svz-accent-ink: #1b1203;
+    --svz-status-online-color: #f3d98b;
+    --svz-border: rgb(212 175 55 / 26%);
+    --svz-input-bg: rgb(16 9 28 / 86%);
+    --svz-day-bg: rgb(26 16 42 / 86%);
+    --svz-day-text: #f3d98b;
+    --svz-online: #d4af37;
+    --svz-blur: 14px;
+    --svz-head-font: Georgia, "Palatino Linotype", serif;
+    --svz-radius-bubble: 16px;
+}
+
+[data-svz-theme="mystic"] .svz-sidebar {
+    background:
+        linear-gradient(180deg, rgb(18 9 33 / 88%), rgb(13 7 24 / 94%)),
+        url('./assets/themes/mystic-bg.jpg') left center / cover;
+}
+[data-svz-theme="mystic"] .svz-bubble {
+    border: 1px solid var(--svz-bubble-border);
+    backdrop-filter: blur(11px);
+    box-shadow: 0 4px 16px rgb(0 0 0 / 34%), inset 0 1px 0 rgb(245 216 126 / 10%);
+}
+[data-svz-theme="mystic"] .svz-mystic-ring-outer {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: min(340px, 72%);
+    height: min(340px, 72%);
+    color: rgb(212 175 55 / 12%);
+    animation: svz-astrolabe-spin 42s linear infinite;
+}
+[data-svz-theme="mystic"] .svz-mystic-ring-inner {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: min(220px, 48%);
+    height: min(220px, 48%);
+    color: rgb(186 130 255 / 14%);
+    animation: svz-astrolabe-spin-rev 30s linear infinite;
+}
+[data-svz-theme="mystic"] .svz-mystic-glyph {
+    position: absolute;
+    color: #f5d87e;
+    font-size: 13px;
+    text-shadow: 0 0 10px rgb(245 216 126 / 80%);
+    animation: svz-mystic-twinkle 4.4s ease-in-out infinite;
+}
+[data-svz-theme="mystic"] .svz-mystic-glyph.g1 { top: 16%; left: 18%; }
+[data-svz-theme="mystic"] .svz-mystic-glyph.g2 { top: 24%; right: 20%; font-size: 11px; animation-delay: 1.1s; }
+[data-svz-theme="mystic"] .svz-mystic-glyph.g3 { bottom: 26%; left: 14%; font-size: 14px; animation-delay: 2.2s; color: #c4b5fd; }
+[data-svz-theme="mystic"] .svz-mystic-glyph.g4 { bottom: 18%; right: 24%; font-size: 12px; animation-delay: 0.7s; }
+[data-svz-theme="mystic"] .svz-mystic-glyph.g5 { top: 52%; left: 10%; font-size: 10px; animation-delay: 2.9s; }
+[data-svz-theme="mystic"] .svz-mystic-glyph.g6 { top: 62%; right: 12%; font-size: 13px; animation-delay: 1.8s; color: #c4b5fd; }
+[data-svz-theme="mystic"] .svz-sb-mystic {
+    position: absolute;
+    bottom: 6px;
+    right: 10px;
+    font-size: 12px;
+    color: rgb(212 175 55 / 38%);
+}
+@keyframes svz-astrolabe-spin {
+    from { transform: translate(-50%, -50%) rotate(0deg); }
+    to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+@keyframes svz-astrolabe-spin-rev {
+    from { transform: translate(-50%, -50%) rotate(360deg); }
+    to { transform: translate(-50%, -50%) rotate(0deg); }
+}
+@keyframes svz-mystic-twinkle {
+    0%, 100% { opacity: 0.22; transform: scale(0.85) rotate(0deg); }
+    50% { opacity: 0.92; transform: scale(1.18) rotate(12deg); }
+}
+
+/* ===== ОБЩИЕ ВНУТРЕННИЕ ПРАВИЛА ЭКРАНА ===== */
 .svz-screen button {
     padding: 0;
     border: 0;
@@ -69,8 +1138,9 @@
     font: inherit;
     cursor: pointer;
 }
-.svz-screen :is(button, .svz-input):focus-visible {
-    outline: 1px solid var(--svz-accent);
+.svz-screen :is(button, .svz-input):focus-visible,
+.svz-app :is(button, input, select, textarea):focus-visible {
+    outline: 2px solid var(--svz-accent);
     outline-offset: -2px;
 }
 .svz-icon {
@@ -89,25 +1159,47 @@
 .svz-emoji-btn .svz-icon { --svz-icon-source: var(--svz-icon-emoji); }
 .svz-send .svz-icon { --svz-icon-source: var(--svz-icon-send); }
 .svz-jump .svz-icon { --svz-icon-source: var(--svz-icon-down); }
-.svz-attach-clear .svz-icon { --svz-icon-source: var(--svz-icon-close); }
+.svz-attach-clear .svz-icon,
+.svz-photo-close .svz-icon,
+.svz-header-close .svz-icon { --svz-icon-source: var(--svz-icon-close); }
+.svz-voice-play .svz-icon { --svz-icon-source: var(--svz-icon-play); }
+.svz-voice-play--playing .svz-icon { --svz-icon-source: var(--svz-icon-pause); }
 
 .svz-header {
-    gap: 8px;
-    padding: 4px 8px;
+    gap: 10px;
+    padding: 8px 12px;
     background: var(--svz-surface);
     border-bottom: 1px solid var(--svz-border);
+    backdrop-filter: blur(var(--svz-blur));
 }
 .svz-avatar { border-radius: var(--svz-radius-avatar); }
-.svz-name { font-size: var(--svz-font-size-name); font-weight: 600; }
+.svz-name-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.svz-name { font-family: var(--svz-head-font); font-size: var(--svz-font-size-name); font-weight: 700; }
+.svz-hud-chip {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--svz-border);
+    color: var(--svz-text-dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 240px;
+}
 .svz-presence { display: flex; align-items: center; gap: 5px; }
 .svz-status-text { overflow: hidden; text-overflow: ellipsis; }
+.svz-status--online .svz-status-text { color: var(--svz-status-online-color, var(--svz-accent)); font-weight: 500; }
 .svz-mood-indicator { flex: 0 0 auto; font-size: var(--svz-font-size-small); }
 .svz-screen .svz-reconcile {
     flex: 0 0 auto;
-    padding: 0 8px;
+    padding: 6px 11px;
+    min-height: 34px;
     border: 1px solid var(--svz-border);
+    background: var(--svz-surface-hover);
     color: var(--svz-text);
-    font-size: 0.875em;
+    font-size: 12.5px;
+    font-weight: 600;
 }
 .svz-reconcile:disabled { opacity: 0.6; }
 .svz-status, .svz-day, .svz-time, .svz-typing {
@@ -115,9 +1207,29 @@
     color: var(--svz-text-dim);
 }
 
+.svz-body {
+    background-color: var(--svz-bg);
+    background-image: var(--svz-bg-image);
+    background-size: var(--svz-bg-size);
+    background-position: var(--svz-bg-position, center);
+}
 .svz-feed { padding: var(--svz-feed-padding); }
-.svz-empty { color: var(--svz-text-dim); }
-.svz-day { margin: 8px 0 6px; }
+.svz-empty {
+    background: var(--svz-day-bg);
+    color: var(--svz-day-text);
+    padding: 9px 16px;
+    border-radius: 999px;
+    font-size: 13px;
+}
+.svz-day {
+    margin: 12px 0 8px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: var(--svz-day-bg);
+    color: var(--svz-day-text);
+    font-weight: 600;
+    backdrop-filter: blur(10px);
+}
 .svz-msg + .svz-msg { margin-top: var(--svz-message-gap); }
 .svz-msg + .svz-msg--first { margin-top: var(--svz-series-gap); }
 .svz-bubble {
@@ -127,191 +1239,120 @@
 }
 .svz-msg--in .svz-bubble { background: var(--svz-bubble-in); color: var(--svz-bubble-in-text); }
 .svz-msg--out .svz-bubble { background: var(--svz-bubble-out); color: var(--svz-bubble-out-text); }
-.svz-img { border-radius: var(--svz-radius-bubble); margin-bottom: 4px; }
-.svz-screen .svz-photo-thumb {
-    display: block;
-    max-width: 100%;
-    margin-bottom: 4px;
-    border-radius: var(--svz-radius-bubble);
-    overflow: hidden;
-}
-.svz-photo-thumb .svz-img { margin: 0; }
+.svz-img { border-radius: calc(var(--svz-radius-bubble) - 4px); margin-bottom: 5px; }
+.svz-msg--only-image .svz-bubble { padding: 4px; }
+.svz-msg--only-image .svz-img { margin-bottom: 0; }
+.svz-msg--only-image .svz-time { padding: 3px 6px 1px; }
 .svz-photo-frame {
-    display: grid;
-    place-content: center;
-    justify-items: center;
-    width: var(--svz-photo-width);
-    max-width: 100%;
-    height: var(--svz-photo-height);
-    margin-bottom: 4px;
-    border-radius: var(--svz-radius-bubble);
-    background: var(--svz-surface);
-    color: var(--svz-text);
-    text-align: center;
-}
-.svz-photo--done .svz-photo-frame { place-content: stretch; }
-.svz-photo-frame .svz-photo-thumb { width: 100%; height: 100%; margin: 0; }
-.svz-photo-frame .svz-img { width: 100%; height: 100%; max-height: none; object-fit: cover; }
-.svz-photo-status { padding-inline: 8px; }
-.svz-screen .svz-retry-photo { padding-inline: 8px; color: var(--svz-accent); font-weight: 600; }
-.svz-photo-viewer {
-    max-width: calc(100vw - 24px);
-    max-height: calc(100dvh - 24px);
-    padding: 8px;
-    border: 0;
-    border-radius: var(--svz-radius-bubble);
-    background: var(--svz-bg);
-    color: var(--svz-text);
-}
-.svz-photo-viewer[open] { display: grid; justify-items: end; gap: 4px; }
-.svz-photo-viewer::backdrop { background: rgb(0 0 0 / 65%); }
-.svz-photo-full { display: block; max-width: 100%; max-height: calc(100dvh - 90px); object-fit: contain; }
-.svz-photo-close .svz-icon { --svz-icon-source: var(--svz-icon-close); }
-.svz-msg--has-voice .svz-bubble {
-    box-sizing: border-box;
-    width: var(--svz-voice-width);
-}
-.svz-voice-frame {
+    position: relative;
+    overflow: hidden;
     display: flex;
-    flex-wrap: wrap;
+    flex-direction: column;
     align-items: center;
-    column-gap: 6px;
-}
-.svz-voice-frame .svz-voice-play {
-    flex: none;
-    display: grid;
-    place-items: center;
-    border-radius: 50%;
-    background: var(--svz-voice-play-bg);
-}
-.svz-voice-play .svz-icon { --svz-icon-source: var(--svz-icon-play); }
-.svz-voice-play--playing .svz-icon { --svz-icon-source: var(--svz-icon-pause); }
-.svz-voice-frame .svz-voice-details {
-    display: flex;
-    flex: 1;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    text-align: start;
-    -webkit-tap-highlight-color: transparent;
-}
-.svz-voice-details::after {
-    content: '';
-    flex: none;
-    width: 6px;
-    height: 6px;
-    margin-inline-end: 4px;
-    border: solid currentColor;
-    border-width: 0 1px 1px 0;
-    transform: translateY(-2px) rotate(45deg);
-}
-.svz-voice-details[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
-.svz-voice-wave {
-    display: flex;
-    flex: 1;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1px;
-}
-.svz-voice-wave i {
-    width: 3px;
-    min-width: 1px;
-    border-radius: 2px;
-    background: var(--svz-voice-wave-color);
-}
-.svz-voice-duration { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.svz-voice-status { font-size: var(--svz-font-size-small); }
-.svz-voice-playback-status { flex-basis: 100%; }
-.svz-screen .svz-retry-voice {
-    padding-inline: 8px;
-    color: var(--svz-accent);
-}
-.svz-voice-transcript { margin-top: 6px; white-space: pre-wrap; }
-
-.svz-msg--pending .svz-bubble { opacity: .7; }
-.svz-msg--failed .svz-bubble { outline: 1px solid var(--svz-accent); }
-.svz-time { text-align: right; }
-.svz-file-name { font-size: var(--svz-font-size-small); }
-.svz-read { color: var(--svz-accent); margin-inline-start: .45em; }
-.svz-retry {
-    margin-block: var(--svz-message-gap);
+    justify-content: center;
+    gap: 6px;
+    border-radius: calc(var(--svz-radius-bubble) - 4px);
+    background: rgb(128 128 128 / 14%);
     color: var(--svz-text-dim);
     font-size: var(--svz-font-size-small);
+    text-align: center;
 }
-.svz-screen :is(.svz-retry-button, .svz-retry-send) {
-    padding-inline: 8px;
-    color: var(--svz-accent);
-    font-size: var(--svz-font-size-small);
-    font-weight: 600;
+.svz-photo--pending .svz-photo-frame,
+.svz-photo--failed .svz-photo-frame {
+    width: min(var(--svz-photo-width), 100%);
+    min-height: var(--svz-photo-height);
+    padding: 12px;
+}
+.svz-photo--done .svz-photo-frame { background: none; }
+.svz-photo-thumb { display: block; padding: 0; }
+.svz-photo-thumb .svz-img { margin-bottom: 0; }
+.svz-file-name { font-size: var(--svz-font-size-small); color: var(--svz-text-dim); margin-top: 2px; }
+.svz-msg--pending .svz-bubble { opacity: 0.72; }
+.svz-msg--failed .svz-bubble { outline: 1px solid var(--svz-danger); }
+.svz-time { text-align: right; margin-top: 2px; font-size: 11px; opacity: 0.78; }
+.svz-read { color: var(--svz-accent); margin-inline-start: 4px; font-weight: 700; }
+.svz-retry { margin-block: 6px; color: var(--svz-text-dim); font-size: var(--svz-font-size-small); }
+.svz-screen :is(.svz-retry-button, .svz-retry-send, .svz-retry-photo, .svz-retry-voice) {
+    padding: 0 8px; min-height: 28px; color: var(--svz-accent); font-size: var(--svz-font-size-small); font-weight: 600;
 }
 
-.svz-typing { padding: 2px 12px; }
+.svz-typing { padding: 5px 14px; background: var(--svz-surface); }
 .svz-typing-dots { display: inline-flex; gap: 3px; margin-inline-end: 6px; vertical-align: middle; }
 .svz-typing-dots i {
-    width: 4px;
-    height: 4px;
-    border-radius: 50%;
-    background: currentColor;
+    width: 5px; height: 5px; border-radius: 50%; background: var(--svz-accent);
     animation: svz-typing var(--svz-typing-duration) ease-in-out infinite;
 }
 .svz-typing-dots i:nth-child(2) { animation-delay: var(--svz-typing-delay); }
 .svz-typing-dots i:nth-child(3) { animation-delay: calc(2 * var(--svz-typing-delay)); }
 @keyframes svz-typing {
-    0%, 60%, 100% { opacity: .45; }
-    30% { opacity: 1; }
-}
-@media (prefers-reduced-motion: reduce) {
-    .svz-typing-dots i { animation: none; }
+    0%, 60%, 100% { opacity: 0.35; transform: translateY(0); }
+    30% { opacity: 1; transform: translateY(-2px); }
 }
 
 .svz-screen .svz-jump {
     background: var(--svz-surface);
     border: 1px solid var(--svz-border);
     box-shadow: var(--svz-shadow-jump);
+    border-radius: 50%;
 }
 
 .svz-composer {
     background: var(--svz-surface);
     border-top: 1px solid var(--svz-border);
+    backdrop-filter: blur(var(--svz-blur));
 }
-.svz-composer-row { gap: 4px; padding: 4px 8px; }
+.svz-composer-row { gap: 6px; padding: 8px 10px; }
 .svz-screen .svz-input {
     margin: 0;
-    padding: 10px 8px;
+    padding: 10px 14px;
     border: 1px solid var(--svz-border);
     border-radius: var(--svz-radius-input);
     background: var(--svz-input-bg);
     color: var(--svz-text);
     font: inherit;
-    line-height: 1.3;
+    line-height: 1.35;
+    box-shadow: none !important;
+    outline: none;
+}
+.svz-screen .svz-input:focus,
+.svz-screen .svz-input:focus-visible {
+    border-color: var(--svz-accent);
+    outline: none !important;
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--svz-accent) 42%, transparent) !important;
 }
 .svz-screen .svz-input::placeholder { color: var(--svz-text-dim) !important; opacity: 1; }
-.svz-attach-preview { gap: 8px; padding: 4px 8px; }
-.svz-attach-img {
-    width: var(--svz-attachment-size);
-    height: var(--svz-attachment-size);
-    border-radius: var(--svz-radius-input);
+.svz-send {
+    background: var(--svz-accent) !important;
+    color: var(--svz-accent-ink) !important;
+    border-radius: 50% !important;
 }
-.svz-emoji-panel { padding: 4px 8px; border-bottom: 1px solid var(--svz-border); }
-.svz-emoji-panel .svz-emoji { font-size: 1.4em; }
+.svz-attach-preview { gap: 8px; padding: 6px 12px; }
+.svz-attach-img { width: var(--svz-attachment-size); height: var(--svz-attachment-size); border-radius: 10px; }
+.svz-emoji-panel { padding: 8px 10px; border-bottom: 1px solid var(--svz-border); gap: 2px; }
+.svz-emoji-panel .svz-emoji { font-size: 1.35em; }
+.svz-photo-viewer { border: 0; padding: 0; background: transparent; }
+.svz-photo-viewer::backdrop { background: rgb(0 0 0 / 88%); }
+.svz-photo-close { color: white; }
 
+/* Настройки в ящике расширений ST */
 .svz-settings .menu_button { margin-top: 8px; }
-
-.svz-mood-settings {
-    display: grid;
-    min-width: 0;
-    gap: 4px;
-    margin: 12px 0;
-    padding: 8px;
+.svz-settings fieldset {
+    margin-top: 10px;
+    border: 1px solid var(--SmartThemeBorderColor, rgb(255 255 255 / 16%));
+    border-radius: 8px;
+    padding: 8px 10px;
 }
-.svz-mood-settings .text_pole { width: 100%; margin: 0; }
-.svz-mood-settings .menu_button { min-height: 44px; margin-inline: 0; }
-
-.svz-voice-settings {
-    display: grid;
-    min-width: 0;
-    gap: 3px;
-    margin: 12px 0;
-    padding: 8px;
+.svz-settings fieldset legend { font-weight: 700; padding: 0 6px; }
+.svz-settings fieldset > :is(label, small, .menu_button, .svz-proactive-fields) { margin-top: 6px; }
+.svz-proactive-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 6px; }
+.svz-proactive-open {
+    display: block;
+    margin-top: 6px;
+    padding: 4px 10px;
+    border: 1px solid currentColor;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
 }
-.svz-voice-settings .text_pole { width: 100%; margin: 0; }

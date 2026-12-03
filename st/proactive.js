@@ -6,6 +6,8 @@ import { countProactive, hasProactiveAttempt, missedProactive, nextActiveTime, n
 import { dayKey } from '../core/time.js';
 import { validAvatar } from '../core/settings.js';
 import { showProactiveToast } from '../ui/proactive-notice.js';
+import { touchRecentDialog } from '../ui/recents.js';
+import { playUiSound } from '../ui/sounds.js';
 import { isSendingOutgoing, withReplyLock } from './browser-lock.js';
 import { accountKey, checkProactiveAccount } from './account.js';
 import { fileIsOpenInTavern } from './chat-guard.js';
@@ -151,6 +153,8 @@ function notify(character, views) {
     const view = views.find(view => view.text.trim()) ?? views[0];
     const characters = Array.from(view?.text.replace(/\s+/gu, ' ').trim() || 'Фото');
     const snippet = characters.slice(0, PREVIEW_LENGTH).join('') + (characters.length > PREVIEW_LENGTH ? '…' : '');
+    touchRecentDialog(character.avatar, { snippet, ts: Date.now(), lastFromUser: false, incUnread: 1 });
+    playUiSound(getSettings().uiTheme, 'incoming', getSettings().uiSounds);
     function open() {
         window.focus();
         void openForAvatar(character.avatar);

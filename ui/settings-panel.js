@@ -163,6 +163,34 @@ function bindMood(wrap, onReconcile) {
     refresh();
 }
 
+function bindAppearance(wrap) {
+    const theme = wrap.querySelector('#svz_ui_theme');
+    const colorMode = wrap.querySelector('#svz_ui_color_mode');
+    const animations = wrap.querySelector('#svz_ui_animations');
+    const splash = wrap.querySelector('#svz_ui_splash');
+    const fab = wrap.querySelector('#svz_ui_fab');
+    const sounds = wrap.querySelector('#svz_ui_sounds');
+    if (!theme) return;
+
+    function refresh(settings = getSettings()) {
+        theme.value = settings.uiTheme;
+        colorMode.value = settings.uiColorMode;
+        animations.checked = settings.uiAnimations;
+        splash.checked = settings.uiSplash;
+        fab.checked = settings.uiFab;
+        sounds.checked = settings.uiSounds;
+    }
+
+    theme.addEventListener('change', () => patchSettings({ uiTheme: theme.value }));
+    colorMode.addEventListener('change', () => patchSettings({ uiColorMode: colorMode.value }));
+    animations.addEventListener('change', () => patchSettings({ uiAnimations: animations.checked }));
+    splash.addEventListener('change', () => patchSettings({ uiSplash: splash.checked }));
+    fab.addEventListener('change', () => patchSettings({ uiFab: fab.checked }));
+    sounds.addEventListener('change', () => patchSettings({ uiSounds: sounds.checked }));
+    onSettingsChanged(refresh);
+    refresh();
+}
+
 export async function mountSettingsPanel(onOpen, onResetMemory, onReconcile) {
     const host = document.getElementById('extensions_settings');
     if (!host || host.querySelector('.svz-settings')) return;
@@ -192,6 +220,7 @@ export async function mountSettingsPanel(onOpen, onResetMemory, onReconcile) {
         bindProactive(wrap);
         bindMood(wrap, onReconcile);
         bindVoiceSettings(wrap, currentAvatar);
+        bindAppearance(wrap);
         for (const [key, id] of Object.entries(NUMBER_FIELDS)) {
             const input = wrap.querySelector(`#${id}`);
             input.min = LIMITS[key].min;

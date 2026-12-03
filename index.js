@@ -1,6 +1,7 @@
 import { getCtx, getEventTypes, getSettings, onSettingsChanged, syncSettingsBetweenTabs, log, warn, fail } from './st/ctx.js';
-import { cancelPendingReplies, openForCurrentCharacter, reconcileCurrentCharacter, refreshVisibleMood, resetCurrentMemory } from './app.js';
+import { cancelPendingReplies, openForCurrentCharacter, openMessengerHub, reconcileCurrentCharacter, refreshVisibleMood, resetCurrentMemory, startStoryEventsLoop } from './app.js';
 import { mountSettingsPanel } from './ui/settings-panel.js';
+import { mountFab } from './ui/fab.js';
 import { protectActiveChat, stopWatchingActiveChat } from './st/chat-guard.js';
 import { pokeCurrentCharacter, startProactive } from './st/proactive.js';
 import { initAccount } from './st/account.js';
@@ -21,7 +22,7 @@ function addWandItem() {
     const label = document.createElement('span');
     label.textContent = 'Связь';
     item.append(icon, label);
-    item.addEventListener('click', () => openForCurrentCharacter());
+    item.addEventListener('click', () => openMessengerHub());
     menu.append(item);
 }
 
@@ -30,8 +31,8 @@ function addSlash() {
     try {
         ctx.SlashCommandParser.addCommandObject(ctx.SlashCommand.fromProps({
             name: 'svyaz',
-            callback: async () => { await openForCurrentCharacter(); return ''; },
-            helpString: 'Открыть переписку «Связь» с текущим персонажем.',
+            callback: async () => { await openMessengerHub(); return ''; },
+            helpString: 'Открыть переписку «Связь».',
         }));
         ctx.SlashCommandParser.addCommandObject(ctx.SlashCommand.fromProps({
             name: 'svyaz-poke',
@@ -64,7 +65,9 @@ async function init() {
         syncSettingsBetweenTabs();
         watchMoodActivity();
         startProactive();
-        mountSettingsPanel(openForCurrentCharacter, resetCurrentMemory, reconcileCurrentCharacter);
+        startStoryEventsLoop();
+        mountFab({ onOpen: () => openMessengerHub() });
+        mountSettingsPanel(openMessengerHub, resetCurrentMemory, reconcileCurrentCharacter);
         log('готово');
     } catch (e) {
         fail('ошибка инициализации', e);

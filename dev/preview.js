@@ -52,6 +52,36 @@ function dateAt(daysAgo, hour, minute) {
     return date.getTime();
 }
 
+function makeToneWavUrl(seconds = 3.2) {
+    const sr = 16000;
+    const len = Math.floor(sr * seconds);
+    const buf = new ArrayBuffer(44 + len * 2);
+    const view = new DataView(buf);
+    const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + len * 2, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sr, true);
+    view.setUint32(28, sr * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, len * 2, true);
+    for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const env = Math.min(1, t * 8) * Math.min(1, (seconds - t) * 8);
+        const s = (Math.sin(2 * Math.PI * 220 * t) * 0.25 + Math.sin(2 * Math.PI * 330 * t) * 0.15) * env;
+        view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, s)) * 32767, true);
+    }
+    return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+}
+
+const SAMPLE_VOICE_URL = makeToneWavUrl(4.0);
+
 function sampleMessages() {
     return [
         { id: 'walk', ts: dateAt(2, 16, 20), text: 'Привет! Ты уже гуляла по новой набережной? Я прошла её от моста до старой пристани. У воды тихо, а рядом с библиотекой сделали широкие ступени. Там можно сесть с термосом и смотреть, как плывут утки. Если будет солнечно, давай встретимся там в субботу.' },
@@ -59,6 +89,7 @@ function sampleMessages() {
         { id: 'photo-caption', ts: dateAt(1, 12, 8), text: 'Вид с моста', images: [LANDSCAPE] },
         { id: 'photo', ts: dateAt(1, 12, 10), images: [LANDSCAPE] },
         { id: 'emoji', ts: dateAt(1, 12, 11), isUser: true, text: '🌿☀️' },
+        { id: 'voice-in', ts: dateAt(0, 9, 40), text: 'Ой, я забыла сказать — у входа в парк сегодня ярмарка, там продают горячий сбитень!', voice: { state: 'done', url: SAMPLE_VOICE_URL } },
         { id: 'weather', ts: dateAt(0, 9, 41), text: 'Утром обещали солнце.' },
         { id: 'meeting', ts: dateAt(0, 9, 42), text: 'Встретимся у моста?' },
         { id: 'time', ts: dateAt(0, 9, 43), text: 'Мне удобно после трёх.' },
@@ -79,7 +110,9 @@ function samplePhotos() {
     ];
 }
 
+const uiTheme = document.getElementById('svz-preview-ui-theme');
 const theme = document.getElementById('svz-preview-theme');
+const anim = document.getElementById('svz-preview-anim');
 const empty = document.getElementById('svz-preview-empty');
 const photos = document.getElementById('svz-preview-photos');
 const typing = document.getElementById('svz-preview-typing');
@@ -127,6 +160,9 @@ function openChat() {
         name: 'Аня',
         avatarUrl: AVATAR,
         views,
+        themeId: uiTheme?.value || 'telegram',
+        colorMode: theme.value,
+        animations: anim ? anim.checked : true,
         enterSends: () => true,
         onSend(draft, chat) {
             finishReply(chat);
@@ -228,7 +264,11 @@ async function showReply() {
     }
 }
 
+uiTheme?.addEventListener('change', resetChat);
 theme.addEventListener('change', resetChat);
+anim?.addEventListener('change', () => {
+    if (screen) screen.el.dataset.svzAnim = anim.checked ? 'on' : 'off';
+});
 empty.addEventListener('change', resetChat);
 photos.addEventListener('change', () => {
     if (photos.checked) typing.checked = false;

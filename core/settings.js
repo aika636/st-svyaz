@@ -17,6 +17,11 @@ export const LIMITS = Object.freeze({
     extraPrompt: 4000,
 });
 
+export const UI_THEMES = Object.freeze([
+    'telegram', 'vk', 'cyberpunk', 'f2f', 'bunker', 'tlou', 'metro', 'medieval', 'mystic', 'tavern',
+]);
+export const UI_COLOR_MODES = Object.freeze(['dark', 'light']);
+
 export const DEFAULTS = Object.freeze({
     enabled: true,
     enterSends: true,
@@ -52,6 +57,12 @@ export const DEFAULTS = Object.freeze({
     maxUnanswered: 2,
     catchUp: true,
     notifications: false,
+    uiTheme: 'telegram',
+    uiColorMode: 'dark',
+    uiAnimations: true,
+    uiSplash: true,
+    uiFab: true,
+    uiSounds: true,
 });
 
 const bool = (v, d) => (typeof v === 'boolean' ? v : d);
@@ -126,5 +137,11 @@ export function mergeSettings(raw) {
         maxUnanswered: numberSetting(r.maxUnanswered, 'maxUnanswered'),
         catchUp: bool(r.catchUp, DEFAULTS.catchUp),
         notifications: bool(r.notifications, DEFAULTS.notifications),
+        uiTheme: UI_THEMES.includes(r.uiTheme) ? r.uiTheme : DEFAULTS.uiTheme,
+        uiColorMode: UI_COLOR_MODES.includes(r.uiColorMode) ? r.uiColorMode : DEFAULTS.uiColorMode,
+        uiAnimations: bool(r.uiAnimations, DEFAULTS.uiAnimations),
+        uiSplash: bool(r.uiSplash, DEFAULTS.uiSplash),
+        uiFab: bool(r.uiFab, DEFAULTS.uiFab),
+        uiSounds: bool(r.uiSounds, DEFAULTS.uiSounds),
     };
 }

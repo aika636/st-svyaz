@@ -74,12 +74,28 @@
         <summary>Превью</summary>
         <div class="svz-preview-controls">
             <label>
-                Тема ST
+                Тема мессенджера
+                <select id="svz-preview-ui-theme">
+                    <option value="telegram">Telegram</option>
+                    <option value="vk">ВКонтакте</option>
+                    <option value="cyberpunk">Cyberpunk 2077</option>
+                    <option value="f2f">Fears to Fathom (VHS Хоррор)</option>
+                    <option value="bunker">Бункер (Терминал)</option>
+                    <option value="tlou">Споры (The Last of Us)</option>
+                    <option value="metro">Метро 2033</option>
+                    <option value="medieval">Воронья почта</option>
+                    <option value="mystic">Гримуар</option>
+                    <option value="tavern">Таверна</option>
+                </select>
+            </label>
+            <label>
+                Палитра
                 <select id="svz-preview-theme">
                     <option value="dark">Тёмная</option>
                     <option value="light">Светлая</option>
                 </select>
             </label>
+            <label><input id="svz-preview-anim" type="checkbox" checked> Анимации</label>
             <label><input id="svz-preview-empty" type="checkbox"> Пустая переписка</label>
             <label><input id="svz-preview-photos" type="checkbox"> Фото персонажа</label>
             <label><input id="svz-preview-typing" type="checkbox" checked> Печатает</label>

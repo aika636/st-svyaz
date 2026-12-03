@@ -17,6 +17,11 @@ import { completeVoice, isVoiceRunningHere, listenVoiceChanges, localVoiceRecove
     voiceAvailable, withVoiceJob } from './st/voice.js';
 import { finishReply, isPlayingReply, playReply } from './ui/reply-playback.js';
 import { openScreen, getOpenScreen } from './ui/screen.js';
+import { openHub, getOpenHub } from './ui/hub.js';
+import { touchRecentDialog, markDialogRead } from './ui/recents.js';
+import { playUiSound } from './ui/sounds.js';
+import { showStoryNotification } from './ui/notify-banner.js';
+import { getStory, updateStory, sendNpcMessage, triggerStoryNpcEvent } from './st/story-engine.js';
 
 const VOICE_REFRESH_MS = 5_000;
 const replyQueues = new Map();
@@ -73,6 +78,16 @@ function showSaved(screen, { views }) {
     for (const view of views) {
         screen.setState(view.id, view.state);
         if (view.isUser) screen.setRead(view.id, readIds.has(view.id));
+    }
+    const lastView = views.at(-1);
+    if (lastView) {
+        const snippetText = lastView.text?.trim() || (lastView.voice ? 'Голосовое сообщение' : 'Фото');
+        touchRecentDialog(conv.avatar, {
+            snippet: snippetText.slice(0, 80),
+            ts: lastView.ts || Date.now(),
+            lastFromUser: Boolean(lastView.isUser),
+            unread: 0,
+        });
     }
     return readIds;
 }
@@ -329,13 +344,35 @@ async function replyOnce(job, history, target) {
         return;
     }
     void scheduleMemory(conv, names);
-    if (!screen) return;
+    if (!screen) {
+        const lastMsg = messages.at(-1);
+        const snippet = lastMsg?.text?.trim() || (lastMsg?.extra?.svyazVoice ? 'Голосовое сообщение' : 'Фото');
+        touchRecentDialog(conv.avatar, { snippet: snippet.slice(0, 80), ts: Date.now(), lastFromUser: false, incUnread: 1 });
+        playUiSound(getSettings().uiTheme, 'incoming', getSettings().uiSounds);
+        return;
+    }
     screen.setRetry();
     if (visibleConversation.lastOutgoing !== outgoingBeforeSave) {
         showSaved(screen, saved);
         return;
     }
+    playUiSound(getSettings().uiTheme, 'incoming', getSettings().uiSounds);
     await playSavedReply(conv, screen, saved, new Set(messages.map(messageId)), typingAt);
+    maybeScheduleMidChatNpcEvent(job.character);
+}
+
+let midChatNpcTimer = 0;
+function maybeScheduleMidChatNpcEvent(character) {
+    if (!character?.avatar) return;
+    const st = getStory(character.avatar, character.name);
+    if (st.mode !== 'story' || !st.autoNpcEvents) return;
+    const nextCount = (st.mainTurnCounter || 0) + 1;
+    updateStory(character.avatar, { mainTurnCounter: nextCount }, character.name);
+    if (nextCount % 2 !== 0) return;
+    clearTimeout(midChatNpcTimer);
+    midChatNpcTimer = setTimeout(() => {
+        void fireStoryEvent(character, 'mid_chat');
+    }, 6500);
 }
 
 async function playSavedReply(conv, screen, saved, bubbleIds, typingAt, playbackDates = []) {
@@ -557,6 +594,133 @@ export async function reconcileCurrentCharacter() {
     }
 }
 
+async function fireStoryEvent(character, reason = 'mid_chat') {
+    if (!character?.avatar || !getSettings().enabled) return;
+    const hub = getOpenHub();
+    const active = hub?.getActiveThread?.();
+    const activeNpcId = active?.kind === 'npc' && active.avatar === character.avatar ? active.npcId : null;
+    const res = await triggerStoryNpcEvent(character, { reason, activeNpcId });
+    if (!res?.npc || !res.added?.length) return;
+
+    const lastText = res.added.at(-1)?.text || 'Новое сообщение';
+    if (activeNpcId === res.npc.id && getOpenScreen()?.isOpen()) {
+        const scr = getOpenScreen();
+        for (const msg of res.added) scr.addMessage(msg);
+        if (res.npc.choices?.length) scr.setChoices(res.npc.choices);
+        playUiSound(getSettings().uiTheme, 'incoming', getSettings().uiSounds);
+        return;
+    }
+
+    showStoryNotification({
+        sender: res.npc.name,
+        role: res.npc.role,
+        text: lastText,
+        onClick: async () => {
+            const h = await openMessengerHub(character.avatar);
+            h?.openNpcDialog?.(character, res.npc.id);
+        },
+    });
+}
+
+let silenceWatcherTimer = 0;
+export function startStoryEventsLoop() {
+    clearInterval(silenceWatcherTimer);
+    silenceWatcherTimer = setInterval(() => {
+        if (!getSettings().enabled) return;
+        const ctx = getCtx();
+        const ch = !ctx.groupId && ctx.characterId != null ? ctx.characters?.[ctx.characterId] : null;
+        if (!ch?.avatar) return;
+        const st = getStory(ch.avatar, ch.name);
+        if (st.mode !== 'story' || !st.autoNpcEvents || !st.updatedAt) return;
+        const silenceMs = (st.autoNpcSilenceMin || 5) * 60_000;
+        if (Date.now() - st.updatedAt >= silenceMs) {
+            updateStory(ch.avatar, { updatedAt: Date.now() }, ch.name);
+            void fireStoryEvent(ch, 'silence');
+        }
+    }, 45_000);
+}
+
+function openNpcConversation(ch, npcId) {
+    const hub = getOpenHub();
+    const story = getStory(ch.avatar, ch.name);
+    const npc = story.npcs.find(n => n.id === npcId);
+    if (!npc) return;
+
+    const screen = openScreen({
+        name: npc.name,
+        avatarColor: npc.color,
+        views: npc.messages,
+        choices: npc.choices,
+        container: hub?.isOpen() ? hub.stageEl() : undefined,
+        onBack: hub?.isOpen() ? () => hub.toggleSidebar() : undefined,
+        onCloseApp: hub?.isOpen() ? () => hub.close() : undefined,
+        enterSends: () => getSettings().enterSends,
+        onChoice: (choiceText, scr) => handleNpcSend(choiceText, scr),
+        onSend: (draft, scr) => handleNpcSend(draft.text, scr),
+    });
+    screen.setStatus(npc.role ? `${npc.role} · ${npc.status || 'в сети'}` : (npc.status || 'в сети'));
+
+    async function handleNpcSend(text, scr) {
+        const clean = String(text || '').trim();
+        if (!clean) return;
+        scr.setChoices([]);
+        scr.setTyping(true);
+        playUiSound(getSettings().uiTheme, 'sent', getSettings().uiSounds);
+        try {
+            const res = await sendNpcMessage(ch, npcId, clean, {
+                onDelivered: ({ message }) => {
+                    if (message && scr.isOpen()) scr.addMessage(message);
+                },
+            });
+            if (!scr.isOpen()) return;
+            scr.setTyping(false);
+            if (res?.added?.length) {
+                for (const m of res.added) scr.addMessage(m);
+                playUiSound(getSettings().uiTheme, 'incoming', getSettings().uiSounds);
+            }
+            if (res?.npc?.choices?.length) scr.setChoices(res.npc.choices);
+        } catch (e) {
+            if (scr.isOpen()) scr.setTyping(false);
+            toast('error', e?.message || 'НПС не смог ответить. Проверь подключение модели.');
+        }
+    }
+}
+
+export async function openMessengerHub(targetAvatar = null) {
+    const ctx = getCtx();
+    if (!getSettings().enabled) return toast('info', 'Связь выключена в настройках расширения.');
+    if (activeSvyazChat(ctx)) return toast('warning', SVYAZ_CHAT_WARNING);
+    const existing = getOpenHub();
+    if (existing) {
+        if (targetAvatar) {
+            existing.openMainDialog(targetAvatar);
+        }
+        return existing;
+    }
+    const ch = !ctx.groupId && ctx.characterId != null ? ctx.characters?.[ctx.characterId] : null;
+    const initialAvatar = targetAvatar || (ch && validAvatar(ch.avatar) ? ch.avatar : null);
+    let closingFromHub = false;
+    const hub = await openHub({
+        initialAvatar,
+        initialView: targetAvatar ? 'chat' : 'list',
+        onOpenMain: avatar => openForAvatar(avatar, { viaHub: true }),
+        onOpenNpc: (character, npcId) => openNpcConversation(character, npcId),
+        onHideScreen: () => getOpenScreen()?.close(true),
+        onTriggerEvent: (character) => fireStoryEvent(character, 'manual'),
+        onClose: () => {
+            if (closingFromHub) return;
+            closingFromHub = true;
+            getOpenScreen()?.close(true);
+        },
+    });
+    if (!hub.isOpen()) return hub;
+    const hostAvatar = hub.getHostAvatar();
+    if (hostAvatar && (targetAvatar || hub.isDesktop())) {
+        hub.openMainDialog(hostAvatar);
+    }
+    return hub;
+}
+
 export async function openForCurrentCharacter() {
     const ctx = getCtx();
     if (!getSettings().enabled) return toast('info', 'Связь выключена в настройках расширения.');
@@ -564,14 +728,17 @@ export async function openForCurrentCharacter() {
     if (activeSvyazChat(ctx)) return toast('warning', SVYAZ_CHAT_WARNING);
     const characterId = ctx.characterId;
     const ch = characterId == null ? null : ctx.characters?.[characterId];
-    if (!ch) return toast('warning', 'Выберите персонажа, чтобы открыть переписку.');
-    if (getOpenScreen()?.isOpen()) return;
-    return openForCharacter(ch, characterId);
+    if (!ch) return openMessengerHub();
+    if (getOpenHub()?.isOpen() && visibleConversation?.avatar === ch.avatar && getOpenScreen()?.isOpen()) return;
+    return openMessengerHub(ch.avatar);
 }
 
-export function openForAvatar(avatar) {
+export function openForAvatar(avatar, opts = {}) {
+    if (!opts.viaHub && !getOpenHub()?.isOpen()) {
+        return openMessengerHub(avatar);
+    }
     const character = getCtx().characters?.find(entry => entry?.avatar === avatar);
-    if (character) return openForCharacter(character);
+    if (character) return openForCharacter(character, undefined, opts);
 }
 
 async function openForCharacter(ch, characterId) {
@@ -603,6 +770,13 @@ async function openForCharacter(ch, characterId) {
                 id, isUser: true, name, text: draft.text, ts: now,
                 images: draft.previewUrl ? [draft.previewUrl] : [],
             }, 'pending');
+            playUiSound(getSettings().uiTheme, 'sent', getSettings().uiSounds);
+            touchRecentDialog(avatar, {
+                snippet: draft.text?.trim() || 'Фото',
+                ts: now,
+                lastFromUser: true,
+                unread: 0,
+            });
             const message = createMessage({ id, isUser: true, name, text: draft.text, now });
             const saved = await withOutgoingActivity(ch.avatar, () => {
                 const saving = sending.append(message, {
@@ -659,12 +833,17 @@ async function openForCharacter(ch, characterId) {
             conv.release();
             return toast('warning', SVYAZ_CHAT_WARNING);
         }
+        const hub = getOpenHub();
         const showing = { key: conv.key, avatar, conversation: conv };
         const views = conv.views().map(displayView);
+        markDialogRead(avatar);
         const screen = openScreen({
             name: ch.name,
             avatarUrl: avatarThumbnail(avatar),
             views,
+            container: hub?.isOpen() ? hub.stageEl() : undefined,
+            onBack: hub?.isOpen() ? () => hub.toggleSidebar() : undefined,
+            onCloseApp: hub?.isOpen() ? () => hub.close() : undefined,
             enterSends: () => getSettings().enterSends,
             onSend: send,
             onRetry(id, screen) {
