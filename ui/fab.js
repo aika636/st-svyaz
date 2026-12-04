@@ -1,4 +1,4 @@
-// Плавающая перетаскиваемая кнопка «Связь» поверх интерфейса SillyTavern (в изолированном Shadow DOM).
+// Плавающая перетаскиваемая кнопка «Связь» поверх интерфейса SillyTavern.
 import { getSettings, onSettingsChanged } from '../st/ctx.js';
 import { effectiveColorMode, themeMeta } from './themes.js';
 import { getTotalUnread, onRecentChanged } from './recents.js';
@@ -7,9 +7,7 @@ import { totalStoryUnread } from '../core/story.js';
 import { getCtx } from '../st/ctx.js';
 
 const POS_KEY = 'svz_fab_pos_v1';
-const HOST_ID = 'svz_fab_host';
 const FAB_ID = 'svz_fab';
-const STYLE_URL = new URL('../style.css', import.meta.url).href;
 
 function loadPos() {
     try {
@@ -37,23 +35,13 @@ function currentCharUnread() {
 }
 
 export function mountFab({ onOpen } = {}) {
-    if (document.getElementById(HOST_ID)) return;
-
-    const host = document.createElement('div');
-    host.id = HOST_ID;
-    host.setAttribute('data-svz-own', '');
-    host.style.cssText = 'all:initial;display:block !important;position:fixed !important;top:0 !important;left:0 !important;width:0 !important;height:0 !important;z-index:29990 !important;';
-    const shadow = host.attachShadow({ mode: 'open' });
-
-    const link = document.createElement('link');
-    link.rel = 'stylesheet';
-    link.href = STYLE_URL;
-    shadow.append(link);
+    if (document.getElementById(FAB_ID)) return;
 
     const btn = document.createElement('button');
     btn.id = FAB_ID;
     btn.type = 'button';
     btn.className = 'svz-fab';
+    btn.setAttribute('data-svz-own', '');
     btn.setAttribute('aria-label', 'Открыть мессенджер Связь (/svyaz)');
     btn.title = 'Открыть «Связь» (/svyaz)';
 
@@ -67,14 +55,21 @@ export function mountFab({ onOpen } = {}) {
 
     btn.append(iconWrap, badge);
 
-    const saved = loadPos();
-    if (saved) {
-        const maxX = Math.max(8, window.innerWidth - 62);
-        const maxY = Math.max(8, window.innerHeight - 62);
-        btn.style.left = `${Math.max(8, Math.min(maxX, saved.x))}px`;
-        btn.style.top = `${Math.max(8, Math.min(maxY, saved.y))}px`;
+    function placeFab() {
+        const size = window.innerWidth <= 859 ? 48 : 54;
+        const maxX = Math.max(8, window.innerWidth - size - 8);
+        const maxY = Math.max(56, window.innerHeight - size - 72);
+        const saved = loadPos();
+        const rawX = saved ? saved.x : Math.max(8, window.innerWidth - size - 14);
+        const rawY = saved ? saved.y : Math.max(56, window.innerHeight - size - 144);
+        const x = Math.max(8, Math.min(maxX, Math.round(rawX)));
+        const y = Math.max(56, Math.min(maxY, Math.round(rawY)));
+        btn.style.left = `${x}px`;
+        btn.style.top = `${y}px`;
         btn.style.right = 'auto';
         btn.style.bottom = 'auto';
+        const rect = btn.getBoundingClientRect();
+        btn.dataset.svzGeom = `${Math.round(rect.left)},${Math.round(rect.top)},${Math.round(rect.width)}x${Math.round(rect.height)}@${window.innerWidth}x${window.innerHeight}`;
     }
 
     function refresh(settings = getSettings()) {
@@ -138,22 +133,14 @@ export function mountFab({ onOpen } = {}) {
         }
     });
 
-    function clampSavedPos() {
-        if (!btn.style.left || !btn.style.top) return;
-        const rect = btn.getBoundingClientRect();
-        const maxX = Math.max(8, window.innerWidth - 56);
-        const maxY = Math.max(8, window.innerHeight - 56);
-        btn.style.left = `${Math.max(8, Math.min(maxX, rect.left))}px`;
-        btn.style.top = `${Math.max(8, Math.min(maxY, rect.top))}px`;
-    }
-
-    shadow.append(btn);
-    document.body.append(host);
-    window.addEventListener('resize', clampSavedPos);
+    document.body.append(btn);
     onSettingsChanged(refresh);
     onRecentChanged(() => refresh());
     onStoryChanged(() => refresh());
     refresh();
+    placeFab();
+    requestAnimationFrame(placeFab);
+    window.addEventListener('resize', placeFab);
 
-    return { refresh, el: btn, host };
+    return { refresh, el: btn };
 }

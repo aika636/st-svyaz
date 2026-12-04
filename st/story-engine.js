@@ -3,6 +3,7 @@ import {
     emptyStory, normalizeStory, buildCharacterDigest,
     buildStoryStartPrompt, buildNpcReplyPrompt, buildStoryEventPrompt,
     parseStoryPacket, applyStoryPacket, appendUserNpcMessage, genreMeta,
+    deleteNpcMessage, clearNpcMessages, removeNpc,
 } from '../core/story.js';
 import { getCtx, getSettings, log, warn } from './ctx.js';
 import { generateReply } from './generate.js';
@@ -64,6 +65,18 @@ export function removeStoryClue(avatar, clueId) {
     }));
 }
 
+export function deleteStoryNpcMessage(avatar, npcId, msgId) {
+    return updateStory(avatar, st => deleteNpcMessage(st, npcId, msgId));
+}
+
+export function clearStoryNpcMessages(avatar, npcId) {
+    return updateStory(avatar, st => clearNpcMessages(st, npcId));
+}
+
+export function removeStoryNpc(avatar, npcId) {
+    return updateStory(avatar, st => removeNpc(st, npcId));
+}
+
 export function onStoryChanged(fn) {
     listeners.add(fn);
     return () => listeners.delete(fn);
@@ -85,15 +98,22 @@ async function mainViewsFor(character) {
     }
 }
 
-async function callStoryModel(messages, character, userName) {
+async function callStoryModel(messages, character, userName, maxTokensOverride = 0) {
     const settings = getSettings();
-    const maxTokens = Math.max(450, Math.min(1200, settings.maxTokens * 3));
+    const maxTokens = Math.max(maxTokensOverride || 0, 2400, Math.min(4096, (settings.maxTokens || 1000) * 4));
     return await generateReply(messages, {
         profileId: settings.profileId,
         maxTokens,
+        lowReasoning: true,
         charName: character?.name || 'Мастер',
         userName: userName || 'Игрок',
     });
+}
+
+function appendStrictJsonHint(prompt, hint) {
+    return prompt.map((m, idx) => (idx === prompt.length - 1
+        ? { ...m, content: `${m.content}\n\n${hint}` }
+        : m));
 }
 
 export async function startCharacterStory(character, { genre = 'horror', sourceMode = 'fresh', customHook = '' } = {}) {
@@ -112,8 +132,21 @@ export async function startCharacterStory(character, { genre = 'horror', sourceM
         }
 
         const prompt = buildStoryStartPrompt(digest, { genre, sourceMode, customHook });
-        const raw = await callStoryModel(prompt, character, digest.userName);
-        const packet = parseStoryPacket(raw, 'Неизвестный контакт');
+        let raw = await callStoryModel(prompt, character, digest.userName);
+        let packet = parseStoryPacket(raw, 'Неизвестный контакт');
+        if (!packet.messages.length) {
+            warn('сюжет попытка 1 не разобрана, повторяю…', String(raw || '').slice(0, 300));
+            const retryPrompt = appendStrictJsonHint(
+                prompt,
+                'ВАЖНО: верни ТОЛЬКО валидный JSON с полями title, hook, npc, messages, choices без лишнего текста.',
+            );
+            raw = await callStoryModel(retryPrompt, character, digest.userName, 3200);
+            packet = parseStoryPacket(raw, 'Неизвестный контакт');
+        }
+        if (!packet.messages.length) {
+            warn('сырой ответ сюжета не разобран:', String(raw || '').slice(0, 600));
+            throw new Error('Модель вернула неполный JSON. Попробуйте ещё раз.');
+        }
 
         const base = emptyStory(avatar, character.name);
         base.mode = 'story';
@@ -127,15 +160,15 @@ export async function startCharacterStory(character, { genre = 'horror', sourceM
     }
 }
 
-export async function sendNpcMessage(character, npcId, text, { onDelivered } = {}) {
+export async function sendNpcMessage(character, npcId, text, { forward = null, onDelivered } = {}) {
     if (!character?.avatar) return null;
     const avatar = character.avatar;
     const clean = String(text || '').trim();
-    if (!clean) return null;
+    if (!clean && !forward?.text) return null;
 
     const ctx = getCtx();
     const userName = String(ctx?.name1 || 'Игрок').trim() || 'Игрок';
-    const step1 = appendUserNpcMessage(getStory(avatar, character.name), npcId, userName, clean);
+    const step1 = appendUserNpcMessage(getStory(avatar, character.name), npcId, userName, clean, forward);
     saveStory(step1.story);
     onDelivered?.(step1);
 
@@ -148,9 +181,24 @@ export async function sendNpcMessage(character, npcId, text, { onDelivered } = {
         const npc = curStory.npcs.find(n => n.id === npcId);
         if (!npc) return null;
 
-        const prompt = buildNpcReplyPrompt(curStory, npc, digest, clean);
-        const raw = await callStoryModel(prompt, character, digest.userName);
-        const packet = parseStoryPacket(raw, npc.name);
+        const prompt = buildNpcReplyPrompt(curStory, npc, digest, clean, forward);
+        let raw = await callStoryModel(prompt, character, digest.userName);
+        let packet = parseStoryPacket(raw, npc.name);
+        if (!packet.messages.length) {
+            warn('ответ НПС попытка 1 не разобран, повторяю…', String(raw || '').slice(0, 300));
+            const retryPrompt = appendStrictJsonHint(
+                prompt,
+                'ВАЖНО: верни ТОЛЬКО валидный JSON с полями new_clues, messages, choices без лишнего текста.',
+            );
+            raw = await callStoryModel(retryPrompt, character, digest.userName, 3200);
+            packet = parseStoryPacket(raw, npc.name);
+        }
+        if (!packet.messages.length) {
+            warn('сырой ответ НПС не разобран:', String(raw || '').slice(0, 600));
+            throw new Error('НПС прислал пустой или обрезанный ответ. Попробуйте отправить ещё раз.');
+        }
+        packet.npc.id = npc.id;
+        packet.npc.name = npc.name;
         const result = applyStoryPacket(getStory(avatar, character.name), packet, {
             markUnread: false,
             activeNpcId: npcId,
@@ -178,8 +226,21 @@ export async function triggerStoryNpcEvent(character, { reason = 'mid_chat', act
         const mainViews = await mainViewsFor(character);
         const digest = buildCharacterDigest(ctx, character, mainViews);
         const prompt = buildStoryEventPrompt(curStory, digest, reason);
-        const raw = await callStoryModel(prompt, character, digest.userName);
-        const packet = parseStoryPacket(raw, 'Связной');
+        let raw = await callStoryModel(prompt, character, digest.userName);
+        let packet = parseStoryPacket(raw, curStory.npcs[0]?.name || 'Участник');
+        if (!packet.messages.length) {
+            warn('событие НПС попытка 1 без сообщений, повторяю…', String(raw || '').slice(0, 300));
+            const retryPrompt = appendStrictJsonHint(
+                prompt,
+                'ВАЖНО: верни ТОЛЬКО валидный JSON с непустым массивом "messages" (1–3 реплики от 1-го лица) и "npc".',
+            );
+            raw = await callStoryModel(retryPrompt, character, digest.userName, 3200);
+            packet = parseStoryPacket(raw, curStory.npcs[0]?.name || 'Участник');
+        }
+        if (!packet.messages.length) {
+            warn('событие НПС вернуло пустые сообщения — пропускаю шаг.');
+            return null;
+        }
         const result = applyStoryPacket(getStory(avatar, character.name), packet, {
             markUnread: true,
             activeNpcId,

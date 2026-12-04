@@ -49,13 +49,14 @@ async function requestProfile(profileId, buildRequest, maxTokens, { signal, befo
     let { messages, photoPrompt } = buildRequest();
     if (photoPrompt?.allowsImages(ctx, profile)) messages = photoPrompt.messages;
     onRequestStart?.();
-    const response = await service.sendRequest(profileId, messages, maxTokens, {
+    const effectiveMaxTokens = Math.max(Number(maxTokens) || 0, 1800);
+    const response = await service.sendRequest(profileId, messages, effectiveMaxTokens, {
         includePreset: false, ...(signal && { signal }),
     });
     return response?.content;
 }
 
-function prepareRawPrompt(ctx, prompt, { api, prepared, charName, userName, photoPrompt }) {
+function prepareRawPrompt(ctx, prompt, { api, prepared, charName, userName, photoPrompt, minTokens = 0, lowReasoning = false }) {
     const isChat = api === 'openai';
     const events = getEventTypes(ctx);
     const promptReady = isChat ? events.CHAT_COMPLETION_PROMPT_READY : events.GENERATE_AFTER_COMBINE_PROMPTS;
@@ -104,6 +105,12 @@ function prepareRawPrompt(ctx, prompt, { api, prepared, charName, userName, phot
             if (charName) data.char_name = charName;
             if (userName) data.user_name = userName;
             data.group_names = [];
+            if (minTokens > 0 && typeof data.max_tokens === 'number' && data.max_tokens < minTokens) {
+                data.max_tokens = minTokens;
+            }
+            if (lowReasoning && data.reasoning_effort && data.reasoning_effort !== 'none' && data.reasoning_effort !== 'minimal') {
+                data.reasoning_effort = 'low';
+            }
             // К этому событию ST уже выбрала модель и собрала адрес назначения.
             if (photoPrompt?.allowsImages(getCtx(), undefined, data)) {
                 for (const [index, message] of prompt.entries()) {
@@ -132,7 +139,7 @@ function prepareRawPrompt(ctx, prompt, { api, prepared, charName, userName, phot
 }
 
 async function sendRaw(buildRequest, maxTokens, { charName, userName, conversation, signal, quiet,
-    beforeRequest, onRequestStart }, prepared) {
+    beforeRequest, onRequestStart, lowReasoning = true }, prepared) {
     if (beforeRequest && !await beforeRequest()) return CANCELLED;
     const ctx = getCtx();
     const settings = getSettings(ctx);
@@ -141,6 +148,7 @@ async function sendRaw(buildRequest, maxTokens, { charName, userName, conversati
     if (!ctx.generateRawData || !ctx.extractMessageFromData) throw new ReplyError('генерация недоступна');
     const api = ctx.mainApi;
     const isChat = api === 'openai';
+    const effectiveMaxTokens = Math.max(Number(maxTokens) || 0, 1800);
     const { messages, photoPrompt } = buildRequest();
     const prompt = messages.map(message => {
         const copy = { ...message };
@@ -152,10 +160,12 @@ async function sendRaw(buildRequest, maxTokens, { charName, userName, conversati
         if (!isChat && copy.role === 'assistant') copy.name = charName;
         return copy;
     });
-    const unbind = prepareRawPrompt(ctx, prompt, { api, prepared, charName, userName, photoPrompt });
+    const unbind = prepareRawPrompt(ctx, prompt, {
+        api, prepared, charName, userName, photoPrompt, minTokens: effectiveMaxTokens, lowReasoning,
+    });
     try {
         onRequestStart?.();
-        const data = await ctx.generateRawData({ prompt, api, responseLength: maxTokens, instructOverride: true });
+        const data = await ctx.generateRawData({ prompt, api, responseLength: effectiveMaxTokens, instructOverride: true });
         return data == null ? '' : ctx.extractMessageFromData(data, api);
     } finally {
         unbind();
@@ -190,11 +200,11 @@ async function requestQuietChat(messages, maxTokens, { charName, userName, conve
 }
 
 export async function generateReply(prompt, { profileId, maxTokens, charName, userName, conversation,
-    signal, quiet = false, photoPrompt, beforeRequest, onRequestStart }) {
+    signal, quiet = false, photoPrompt, beforeRequest, onRequestStart, lowReasoning = true }) {
     let text;
     try {
         const ctx = getCtx();
-        const options = { charName, userName, conversation, signal, quiet, beforeRequest, onRequestStart };
+        const options = { charName, userName, conversation, signal, quiet, beforeRequest, onRequestStart, lowReasoning };
         const buildRequest = typeof prompt === 'function' ? prompt : () => ({ messages: prompt, photoPrompt });
         if (quiet && !getSettings(ctx).memoryEnabled) return null;
         if (conversation && isOpenInTavern(conversation, ctx)) throw new ReplyError('файл открыт в обычном чате SillyTavern');

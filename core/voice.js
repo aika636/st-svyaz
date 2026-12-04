@@ -127,35 +127,43 @@ export function voiceRequest(model, text, emo, profile) {
     return request;
 }
 
-export function voiceFileName(id) {
-    if (typeof id === 'string' && /^[a-z\d_-]+$/i.test(id)) return `svyaz-${id}.mp3`;
+export function voiceFileName(id, ext = 'mp3') {
+    const safeExt = /^(?:mp3|webm|ogg|wav)$/i.test(String(ext || '')) ? String(ext).toLowerCase() : 'mp3';
+    if (typeof id === 'string' && /^[a-z\d_-]+$/i.test(id)) return `svyaz-${id}.${safeExt}`;
 }
 
-export function voiceFileUrl(value, id, origin) {
-    const name = voiceFileName(id);
-    if (!name || !origin) return;
-    const path = `/user/files/${name}`;
-    if (value === path || value === origin + path) return origin + path;
+export function voiceFileUrl(value, id, origin, ext = 'mp3') {
+    const allowed = [ext, 'mp3', 'webm', 'ogg', 'wav'].map(e => voiceFileName(id, e)).filter(Boolean);
+    if (!allowed.length || !origin) return;
+    for (const name of allowed) {
+        const path = `/user/files/${name}`;
+        if (value === path || value === origin + path) return origin + path;
+    }
 }
 
 export function voiceOf(message, origin) {
     const extra = message?.extra;
     const voice = extra?.svyazVoice;
-    if (!voice || message.is_user || message.is_system || !VOICE_STATES.includes(voice.state)
-        || typeof voice.text !== 'string' || !voice.text.trim() || voice.text !== message.mes
+    if (!voice || message.is_system || !VOICE_STATES.includes(voice.state)
+        || typeof voice.text !== 'string' || !voice.text.trim()
+        || (!message.is_user && voice.text !== message.mes)
         || extra.image || (Array.isArray(extra.files) ? extra.files.length : extra.files != null)) return;
     const media = extra.media;
     if (voice.state !== 'done') {
         if (media == null || (Array.isArray(media) && !media.length)) return voice;
         return;
     }
-    if (!Array.isArray(media) || media.length !== 1 || media[0]?.type !== 'audio' || media[0].source !== 'generated') return;
-    const url = voiceFileUrl(media[0].url, extra.svyazId, origin);
+    if (message.is_user && (media == null || (Array.isArray(media) && !media.length))) {
+        return { ...voice };
+    }
+    if (!Array.isArray(media) || media.length !== 1 || media[0]?.type !== 'audio') return;
+    if (message.is_user ? media[0].source !== 'upload' && media[0].source !== 'generated' : media[0].source !== 'generated') return;
+    const url = voiceFileUrl(media[0].url, extra.svyazId, origin, voice.ext);
     if (url) return { ...voice, url };
 }
 
 export function voiceHistoryText(view) {
-    return !view.isUser && view.voice ? `[голосовое: ${view.text}]` : view.text;
+    return view.voice ? `[голосовое: ${view.text}]` : view.text;
 }
 
 export function debitVoice(spend, limit, now = Date.now()) {

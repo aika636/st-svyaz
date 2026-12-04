@@ -148,28 +148,28 @@
 }
 
 [data-svz-theme="telegram"] .svz-hud-chip { display: none; }
-[data-svz-theme="telegram"] .svz-sb-tabs {
-    padding: 0 10px;
+[data-svz-theme="telegram"] .svz-sb-nav-bottom {
+    padding: 0 8px max(4px, env(safe-area-inset-bottom));
     gap: 0;
-    border-bottom: 1px solid var(--svz-border);
+    border-top: 1px solid var(--svz-border);
 }
-[data-svz-theme="telegram"] .svz-sb-tab {
+[data-svz-theme="telegram"] .svz-sb-bnav {
     border-radius: 0;
-    padding: 10px 6px;
+    padding: 8px 4px;
     position: relative;
 }
-[data-svz-theme="telegram"] .svz-sb-tab.active {
+[data-svz-theme="telegram"] .svz-sb-bnav.active {
     background: transparent;
     color: var(--svz-accent);
 }
-[data-svz-theme="telegram"] .svz-sb-tab.active::after {
+[data-svz-theme="telegram"] .svz-sb-bnav.active::after {
     content: "";
     position: absolute;
-    left: 16%;
-    right: 16%;
-    bottom: 0;
+    left: 20%;
+    right: 20%;
+    top: 0;
     height: 3px;
-    border-radius: 3px 3px 0 0;
+    border-radius: 0 0 3px 3px;
     background: var(--svz-accent);
 }
 [data-svz-theme="telegram"] .svz-dialog-list { padding: 4px 6px; gap: 1px; }
@@ -289,28 +289,27 @@
     color: #ffffff;
     border-radius: 9px;
 }
-[data-svz-theme="vk"] .svz-sb-tabs {
-    padding: 0 12px;
+[data-svz-theme="vk"] .svz-sb-nav-bottom {
+    padding: 0 8px max(4px, env(safe-area-inset-bottom));
     gap: 0;
-    border-bottom: 1px solid var(--svz-border);
+    border-top: 1px solid var(--svz-border);
 }
-[data-svz-theme="vk"] .svz-sb-tab {
+[data-svz-theme="vk"] .svz-sb-bnav {
     border-radius: 0;
-    padding: 10px 6px;
+    padding: 8px 4px;
     position: relative;
 }
-[data-svz-theme="vk"] .svz-sb-tab.active {
+[data-svz-theme="vk"] .svz-sb-bnav.active {
     background: transparent;
     color: var(--svz-accent);
 }
-[data-svz-theme="vk"] .svz-sb-tab.active::after {
+[data-svz-theme="vk"] .svz-sb-bnav.active::after {
     content: "";
     position: absolute;
-    left: 14%;
-    right: 14%;
-    bottom: 0;
+    left: 18%;
+    right: 18%;
+    top: 0;
     height: 2px;
-    border-radius: 2px 2px 0 0;
     background: var(--svz-accent);
 }
 [data-svz-theme="vk"] .svz-dialog-list { padding: 4px 0; gap: 0; }
@@ -537,14 +536,15 @@
     box-shadow: 0 0 8px #ef4444;
     animation: svz-rec-blink 1.4s steps(2, start) infinite;
 }
-[data-svz-theme="f2f"] .svz-sb-f2f {
+.svz-sb-f2f {
     position: absolute;
-    bottom: 6px;
-    right: 10px;
+    bottom: 58px;
+    right: 12px;
     font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
     font-size: 9px;
     letter-spacing: 0.1em;
-    color: rgb(148 163 184 / 24%);
+    color: rgb(148 163 184 / 28%);
+    pointer-events: none;
 }
 @keyframes svz-rec-blink {
     0%, 49% { opacity: 1; }
@@ -553,6 +553,177 @@
 @keyframes svz-vhs-scan {
     0% { transform: translateY(-24px); }
     100% { transform: translateY(100dvh); }
+}
+
+/* =========================================================
+   3.6 DUSKWOOD — ДЕТЕКТИВНЫЙ МЕССЕНДЖЕР И ХАКЕРСКИЙ КАНАЛ :)
+   ========================================================= */
+[data-svz-theme="duskwood"] {
+    --svz-bg: #071014;
+    --svz-bg-image:
+        radial-gradient(ellipse at 50% 50%, rgb(8 16 20 / 68%) 0%, rgb(7 14 18 / 45%) 56%, rgb(5 10 14 / 18%) 100%),
+        url('./assets/themes/duskwood-bg.jpg');
+    --svz-bg-size: cover, cover;
+    --svz-bg-position: center, center;
+    --svz-sidebar-bg: #0a1418;
+    --svz-surface: rgb(11 21 26 / 88%);
+    --svz-surface-hover: rgb(45 212 191 / 12%);
+    --svz-text: #e4f4f5;
+    --svz-text-dim: #79a7ad;
+    --svz-bubble-in: rgb(16 32 39 / 88%);
+    --svz-bubble-out: linear-gradient(135deg, rgb(14 82 92 / 90%), rgb(20 116 122 / 86%));
+    --svz-bubble-in-text: #e4f4f5;
+    --svz-bubble-out-text: #f0fdfa;
+    --svz-bubble-border: rgb(45 212 191 / 28%);
+    --svz-accent: #2dd4bf;
+    --svz-accent-ink: #041c1a;
+    --svz-status-online-color: #5eead4;
+    --svz-border: rgb(45 212 191 / 22%);
+    --svz-input-bg: rgb(8 16 20 / 88%);
+    --svz-day-bg: rgb(12 26 32 / 85%);
+    --svz-day-text: #5eead4;
+    --svz-online: #2dd4bf;
+    --svz-blur: 12px;
+    --svz-radius-bubble: 14px;
+}
+
+[data-svz-theme="duskwood"] .svz-bubble { border: 1px solid var(--svz-bubble-border); backdrop-filter: blur(10px); }
+[data-svz-theme="duskwood"] .svz-dw-glow {
+    position: absolute; inset: 0;
+    background: radial-gradient(circle at 82% 20%, rgb(45 212 191 / 10%), transparent 45%);
+}
+[data-svz-theme="duskwood"] .svz-dw-smile {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    font-family: ui-monospace, Consolas, monospace; font-size: 64px; font-weight: 700;
+    color: rgb(45 212 191 / 7%); letter-spacing: 0.08em;
+}
+[data-svz-theme="duskwood"] .svz-dw-mote {
+    position: absolute; width: 4px; height: 4px; border-radius: 50%;
+    background: #5eead4; box-shadow: 0 0 10px #2dd4bf;
+    animation: svz-mystic-twinkle 4.5s ease-in-out infinite;
+}
+[data-svz-theme="duskwood"] .svz-dw-mote.m1 { top: 20%; left: 16%; }
+[data-svz-theme="duskwood"] .svz-dw-mote.m2 { top: 38%; right: 18%; animation-delay: 1.2s; }
+[data-svz-theme="duskwood"] .svz-dw-mote.m3 { bottom: 28%; left: 22%; animation-delay: 2.4s; }
+[data-svz-theme="duskwood"] .svz-dw-mote.m4 { bottom: 18%; right: 26%; animation-delay: 0.8s; }
+[data-svz-theme="duskwood"] .svz-dw-mote.m5 { top: 64%; left: 78%; animation-delay: 3.1s; }
+
+/* =========================================================
+   3.7 SILENT HILL — ПЛОТНЫЙ ТУМАН, ПЕПЕЛ И ПОМЕХИ РАЦИИ
+   ========================================================= */
+[data-svz-theme="silenthill"] {
+    --svz-bg: #121417;
+    --svz-bg-image:
+        radial-gradient(ellipse at 50% 50%, rgb(18 20 23 / 64%) 0%, rgb(16 18 21 / 42%) 56%, rgb(12 14 17 / 18%) 100%),
+        url('./assets/themes/silenthill-bg.jpg');
+    --svz-bg-size: cover, cover;
+    --svz-bg-position: center, center;
+    --svz-sidebar-bg: #15171b;
+    --svz-surface: rgb(24 27 32 / 90%);
+    --svz-surface-hover: rgb(203 213 225 / 10%);
+    --svz-text: #e2e6ec;
+    --svz-text-dim: #9aa3af;
+    --svz-bubble-in: rgb(34 38 44 / 88%);
+    --svz-bubble-out: linear-gradient(135deg, rgb(66 54 48 / 92%), rgb(88 68 58 / 88%));
+    --svz-bubble-in-text: #e2e6ec;
+    --svz-bubble-out-text: #f8f5f2;
+    --svz-bubble-border: rgb(203 213 225 / 22%);
+    --svz-accent: #cbd5e1;
+    --svz-accent-ink: #111317;
+    --svz-status-online-color: #fda4af;
+    --svz-border: rgb(203 213 225 / 18%);
+    --svz-input-bg: rgb(16 18 22 / 88%);
+    --svz-day-bg: rgb(28 31 36 / 86%);
+    --svz-day-text: #cbd5e1;
+    --svz-online: #94a3b8;
+    --svz-blur: 10px;
+    --svz-radius-bubble: 8px;
+}
+
+[data-svz-theme="silenthill"] .svz-bubble { border: 1px solid var(--svz-bubble-border); backdrop-filter: blur(8px); }
+[data-svz-theme="silenthill"] .svz-sh-fog {
+    position: absolute; inset: 0;
+    background: linear-gradient(180deg, rgb(226 232 240 / 7%), transparent 35%, rgb(226 232 240 / 6%) 100%);
+    animation: svz-sunbeam-breathe 9s ease-in-out infinite alternate;
+}
+[data-svz-theme="silenthill"] .svz-sh-ash {
+    position: absolute; top: -12px; width: 4px; height: 3px; border-radius: 2px;
+    background: rgb(226 232 240 / 55%);
+    animation: svz-sh-ash-fall 10s linear infinite;
+}
+[data-svz-theme="silenthill"] .svz-sh-ash.a1 { left: 10%; animation-duration: 9s; }
+[data-svz-theme="silenthill"] .svz-sh-ash.a2 { left: 22%; width: 3px; animation-delay: 2s; animation-duration: 12s; }
+[data-svz-theme="silenthill"] .svz-sh-ash.a3 { left: 36%; width: 5px; animation-delay: 4s; animation-duration: 11s; }
+[data-svz-theme="silenthill"] .svz-sh-ash.a4 { left: 50%; animation-delay: 1s; animation-duration: 13s; }
+[data-svz-theme="silenthill"] .svz-sh-ash.a5 { left: 64%; width: 3px; animation-delay: 5s; animation-duration: 10s; }
+[data-svz-theme="silenthill"] .svz-sh-ash.a6 { left: 76%; width: 4px; animation-delay: 3s; animation-duration: 14s; }
+[data-svz-theme="silenthill"] .svz-sh-ash.a7 { left: 88%; animation-delay: 6s; animation-duration: 9.5s; }
+[data-svz-theme="silenthill"] .svz-sh-ash.a8 { left: 42%; width: 2.5px; animation-delay: 7.5s; animation-duration: 11.5s; }
+@keyframes svz-sh-ash-fall {
+    0% { transform: translate(0, 0) rotate(0deg); opacity: 0; }
+    15% { opacity: 0.65; }
+    85% { opacity: 0.45; }
+    100% { transform: translate(32px, calc(100vh + 20px)) rotate(180deg); opacity: 0; }
+}
+
+/* =========================================================
+   3.8 НОВЕЛЛА — MYSTIC MESSENGER / РОМАНТИЧЕСКИЕ РУТЫ
+   ========================================================= */
+[data-svz-theme="novella"] {
+    --svz-bg: #140f24;
+    --svz-bg-image:
+        radial-gradient(ellipse at 50% 50%, rgb(18 14 34 / 62%) 0%, rgb(18 14 34 / 38%) 56%, rgb(14 10 28 / 12%) 100%),
+        url('./assets/themes/novella-bg.jpg');
+    --svz-bg-size: cover, cover;
+    --svz-bg-position: center, center;
+    --svz-sidebar-bg: #19132d;
+    --svz-surface: rgb(28 21 48 / 84%);
+    --svz-surface-hover: rgb(244 114 182 / 12%);
+    --svz-text: #f8effa;
+    --svz-text-dim: #cbb6db;
+    --svz-bubble-in: rgb(42 30 70 / 82%);
+    --svz-bubble-out: linear-gradient(135deg, rgb(219 39 119 / 84%), rgb(168 85 247 / 84%));
+    --svz-bubble-in-text: #f8effa;
+    --svz-bubble-out-text: #ffffff;
+    --svz-bubble-border: rgb(244 114 182 / 30%);
+    --svz-accent: #f472b6;
+    --svz-accent-ink: #24091b;
+    --svz-status-online-color: #f9a8d4;
+    --svz-border: rgb(244 114 182 / 24%);
+    --svz-input-bg: rgb(20 15 36 / 84%);
+    --svz-day-bg: rgb(34 25 58 / 82%);
+    --svz-day-text: #fbcfe8;
+    --svz-online: #f472b6;
+    --svz-blur: 14px;
+    --svz-radius-bubble: 18px;
+}
+
+[data-svz-theme="novella"] .svz-sidebar {
+    background:
+        linear-gradient(180deg, rgb(24 18 43 / 88%), rgb(18 14 34 / 94%)),
+        url('./assets/themes/novella-bg.jpg') left center / cover;
+}
+[data-svz-theme="novella"] .svz-bubble { border: 1px solid var(--svz-bubble-border); backdrop-filter: blur(12px); }
+[data-svz-theme="novella"] .svz-nov-bokeh {
+    position: absolute; inset: 0;
+    background: radial-gradient(circle at 18% 76%, rgb(244 114 182 / 14%), transparent 42%);
+}
+[data-svz-theme="novella"] .svz-nov-petal {
+    position: absolute; top: -18px; font-size: 13px; color: rgb(251 207 232 / 65%);
+    text-shadow: 0 0 8px rgb(244 114 182 / 60%);
+    animation: svz-novella-petal-float 12s ease-in-out infinite;
+}
+[data-svz-theme="novella"] .svz-nov-petal.p1 { left: 14%; }
+[data-svz-theme="novella"] .svz-nov-petal.p2 { left: 32%; font-size: 11px; animation-delay: 2.5s; animation-duration: 14s; }
+[data-svz-theme="novella"] .svz-nov-petal.p3 { left: 52%; animation-delay: 5s; animation-duration: 11s; }
+[data-svz-theme="novella"] .svz-nov-petal.p4 { left: 72%; font-size: 10px; animation-delay: 1.5s; animation-duration: 13s; }
+[data-svz-theme="novella"] .svz-nov-petal.p5 { left: 86%; animation-delay: 4s; animation-duration: 15s; }
+[data-svz-theme="novella"] .svz-nov-petal.p6 { left: 24%; font-size: 10px; animation-delay: 7s; animation-duration: 12.5s; }
+@keyframes svz-novella-petal-float {
+    0% { transform: translate(0, 0) rotate(0deg); opacity: 0; }
+    18% { opacity: 0.78; }
+    82% { opacity: 0.55; }
+    100% { transform: translate(-24px, calc(100vh + 24px)) rotate(240deg); opacity: 0; }
 }
 
 /* =========================================================

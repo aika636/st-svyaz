@@ -57,6 +57,14 @@ export function markDialogRead(avatar) {
     writeMap(map);
 }
 
+export function removeRecentDialog(avatar) {
+    if (!avatar) return;
+    const map = readMap();
+    if (!Object.hasOwn(map, avatar)) return;
+    delete map[avatar];
+    writeMap(map);
+}
+
 export function onRecentChanged(fn) {
     listeners.add(fn);
     return () => listeners.delete(fn);

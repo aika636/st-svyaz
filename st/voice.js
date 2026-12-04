@@ -130,8 +130,8 @@ async function audioBase64(blob) {
     return btoa(chunks.join(''));
 }
 
-export async function uploadVoice(id, blob) {
-    const name = voiceFileName(id);
+export async function uploadVoice(id, blob, ext = 'mp3') {
+    const name = voiceFileName(id, ext);
     if (!name) return;
     await checkProactiveAccount(getCtx());
     const response = await fetch('/api/files/upload', {
@@ -141,7 +141,15 @@ export async function uploadVoice(id, blob) {
     });
     if (!response.ok) return;
     const { path } = await response.json();
-    if (voiceFileUrl(path, id, location.origin)) return `/user/files/${name}`;
+    if (voiceFileUrl(path, id, location.origin, ext)) return `/user/files/${name}`;
+}
+
+export async function uploadUserVoice(id, blob) {
+    if (!blob) return null;
+    const mime = String(blob.type || '').toLowerCase();
+    const ext = mime.includes('ogg') ? 'ogg' : mime.includes('wav') ? 'wav' : mime.includes('mp3') || mime.includes('mpeg') ? 'mp3' : 'webm';
+    const url = await uploadVoice(id, blob, ext);
+    return url ? { url, ext } : null;
 }
 
 function forgetLocalVoice(id) {

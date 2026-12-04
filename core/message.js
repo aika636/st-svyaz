@@ -9,13 +9,25 @@ export function messageId(message) {
 }
 
 // Сообщение в формате чата ST (is_user, name, mes, send_date, extra).
-export function createMessage({ id, isUser, name, text = '', images = [], now = Date.now(), replyTo, photo, voice }) {
+export function createMessage({ id, isUser, name, text = '', images = [], now = Date.now(), replyTo, photo, voice, forward }) {
     const extra = {};
     if (id) extra.svyazId = id;
     if (replyTo != null) extra.svyazReplyTo = replyTo;
-    if (!isUser && voice) {
-        const { emo, startedAt, attemptId } = voice;
-        extra.svyazVoice = { text, emo, state: 'pending', ...(attemptId && { startedAt, attemptId }) };
+    if (forward?.text) {
+        extra.svyazForward = {
+            from: String(forward.from || 'Контакт'),
+            ...(forward.role && { role: String(forward.role) }),
+            text: String(forward.text),
+        };
+    }
+    if (voice) {
+        const { emo, startedAt, attemptId, url, ext, state } = voice;
+        if (isUser) {
+            extra.svyazVoice = { text: String(text || 'Голосовое сообщение'), state: state || 'done', ...(ext && { ext }) };
+            if (url) extra.media = [{ url, type: 'audio', source: 'upload' }];
+        } else {
+            extra.svyazVoice = { text, emo, state: 'pending', ...(attemptId && { startedAt, attemptId }) };
+        }
     }
     if (!isUser && photo) extra.svyazPhoto = { prompt: photo, state: 'pending' };
     const urls = images.filter(u => typeof u === 'string' && u);
@@ -67,6 +79,7 @@ export function toView(m, id, origin) {
     const replyTo = m.extra?.svyazReplyTo;
     const caption = m.extra?.svyazCaption;
     const proactive = !m.is_user && m.extra?.svyazProactive;
+    const forward = m.extra?.svyazForward;
     const photo = displayedPhoto(m, origin);
     const voice = voiceOf(m, origin);
     const fileNames = fileNamesOf(m);
@@ -79,6 +92,13 @@ export function toView(m, id, origin) {
         ts: parseSendDate(m.send_date),
         ...((typeof replyTo === 'string' || Number.isInteger(replyTo)) && { replyTo }),
         ...(typeof caption === 'string' && caption.trim() && { caption: caption.trim() }),
+        ...(forward?.text && {
+            forward: {
+                from: String(forward.from || 'Контакт'),
+                ...(forward.role && { role: String(forward.role) }),
+                text: String(forward.text),
+            },
+        }),
         ...(photo && { photo: { prompt: photo.prompt, state: photo.state } }),
         ...(voice && { voice: { state: voice.state, emo: voice.emo, startedAt: voice.startedAt,
             attemptId: voice.attemptId, ...(voice.url && { url: voice.url }) } }),
@@ -107,6 +127,7 @@ export function sameMessageView(view, other) {
         && other.text === view.text && other.ts === view.ts && other.replyTo === view.replyTo
         && JSON.stringify(other.images) === JSON.stringify(view.images)
         && JSON.stringify(other.fileNames) === JSON.stringify(view.fileNames)
+        && JSON.stringify(other.forward) === JSON.stringify(view.forward)
         && other.voice?.state === view.voice?.state && other.voice?.url === view.voice?.url
         && other.voice?.attemptId === view.voice?.attemptId
         && other.voice?.unsaved === view.voice?.unsaved && other.voice?.emo === view.voice?.emo

@@ -1,14 +1,18 @@
-// Полноэкранный хаб «Связи»: мир текущего персонажа, его НПС-диалоги, настройка сюжета и галерея 9 тем.
+// Полноэкранный хаб «Связи»: удобный выбор персонажа, нижняя панель (Чаты/Сюжет/Связь/Темы), один крестик и проактивность.
 import { formatTime, ONLINE_AFTER_MESSAGE_MS } from '../core/time.js';
 import { validAvatar } from '../core/settings.js';
-import { STORY_GENRES, genreMeta, totalStoryUnread } from '../core/story.js';
+import { STORY_GENRES, STORY_IDEAS, genreMeta } from '../core/story.js';
+import { RELATIONSHIP_PRESETS, relationshipStage } from '../core/relationships.js';
 import { getCtx, getSettings, onSettingsChanged, patchSettings, toast } from '../st/ctx.js';
 import {
     getStory, saveStory, resetStory, removeStoryClue, markNpcRead,
-    onStoryChanged, startCharacterStory, isStoryBusy,
+    onStoryChanged, startCharacterStory, isStoryBusy, removeStoryNpc,
 } from '../st/story-engine.js';
+import {
+    getRelationship, setRelationshipPreset, onRelationshipChanged,
+} from '../st/relationships.js';
 import { effectiveColorMode, THEME_IDS, THEMES, themeMeta } from './themes.js';
-import { themeDecorMarkup, sidebarDecorMarkup } from './theme-decor.js';
+import { deviceStatusBarMarkup, themeDecorMarkup, sidebarDecorMarkup } from './theme-decor.js';
 import { getRecentMap, markDialogRead, onRecentChanged } from './recents.js';
 import { showSplash } from './splash.js';
 import { playUiSound } from './sounds.js';
@@ -23,6 +27,7 @@ const ICONS = {
     close: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
     chat: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`,
     plot: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>`,
+    heart: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.5s-7.5-4.7-7.5-10A4.5 4.5 0 0 1 12 7.2a4.5 4.5 0 0 1 7.5 3.3c0 5.3-7.5 10-7.5 10z"/></svg>`,
     soundOn: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.8 5.2a9.5 9.5 0 0 1 0 13.6"/></svg>`,
     soundOff: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>`,
     bolt: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`,
@@ -41,6 +46,10 @@ function iconBtn(cls, label, svg) {
     const b = el('button', `svz-hub-ibtn ${cls || ''}`, { type: 'button', 'aria-label': label, title: label });
     b.innerHTML = svg;
     return b;
+}
+
+function avatarSrc(avatar) {
+    return validAvatar(avatar) ? `/thumbnail?type=avatar&file=${encodeURIComponent(avatar)}` : '';
 }
 
 let activeHub = null;
@@ -68,6 +77,8 @@ export async function openHub(opts = {}) {
 
     const sidebar = el('aside', 'svz-sidebar');
     const sbFx = el('div', 'svz-sb-fx', { 'aria-hidden': 'true' });
+    const sbDeviceSlot = el('div', 'svz-sb-device-slot', { 'aria-hidden': 'true' });
+
     const sbHead = el('header', 'svz-sb-head');
     const brand = el('div', 'svz-sb-brand');
     const brandIcon = el('span', 'svz-sb-emblem', { 'aria-hidden': 'true' });
@@ -80,42 +91,60 @@ export async function openHub(opts = {}) {
     const headActions = el('div', 'svz-sb-actions');
     const soundBtn = iconBtn('svz-sound-btn', 'Звуки', ICONS.soundOn);
     const animBtn = iconBtn('svz-anim-btn', 'Анимации', ICONS.spark);
+    // Крестик в сайдбаре виден только на мобилке в режиме списка (на ПК один крестик справа)
     const closeBtn = iconBtn('svz-hub-close', 'Закрыть Связь (Esc)', ICONS.close);
     headActions.append(soundBtn, animBtn, closeBtn);
     sbHead.append(brand, headActions);
 
-    // Переключатель персонажа (если хочется заглянуть в мир другого бота)
+    // Кастомный красивый переключатель персонажа (вместо стандартного <select>)
     const charBar = el('div', 'svz-char-bar');
-    const charSelect = el('select', 'svz-char-select', { 'aria-label': 'Выбор персонажа' });
-    for (const ch of allChars) {
-        const opt = new Option(ch.name, ch.avatar);
-        if (ch.avatar === hostAvatar) opt.selected = true;
-        charSelect.append(opt);
-    }
-    charBar.append(charSelect);
+    const charPickerBtn = el('button', 'svz-char-picker-btn', { type: 'button', 'aria-expanded': 'false' });
+    const cpAv = el('img', 'svz-cp-av', { alt: '' });
+    const cpInfo = el('div', 'svz-cp-info');
+    const cpName = el('strong', 'svz-cp-name');
+    const cpMeta = el('span', 'svz-cp-meta');
+    cpInfo.append(cpName, cpMeta);
+    const cpArrow = el('span', 'svz-cp-arrow');
+    cpArrow.textContent = '▾';
+    charPickerBtn.append(cpAv, cpInfo, cpArrow);
 
-    // 3 вкладки сайдбара: Диалоги / Сюжет / Темы
-    const navTabs = el('div', 'svz-sb-tabs');
+    const charSheet = el('div', 'svz-char-sheet');
+    charSheet.hidden = true;
+    const csHead = el('div', 'svz-cs-head');
+    const csTitle = el('strong');
+    csTitle.textContent = 'Выбор персонажа';
+    const csClose = iconBtn('svz-cs-close', 'Закрыть список', ICONS.close);
+    csHead.append(csTitle, csClose);
+    const cpSearch = el('input', 'svz-cp-search', { type: 'search', placeholder: 'Найти персонажа…', 'aria-label': 'Поиск персонажа' });
+    const cpList = el('div', 'svz-cp-list');
+    charSheet.append(csHead, cpSearch, cpList);
+    charBar.append(charPickerBtn);
+
+    const sbBody = el('div', 'svz-sb-body');
+
+    // Нижняя панель навигации (Чаты / Сюжет / Связь / Темы)
+    const navTabs = el('nav', 'svz-sb-nav-bottom', { 'aria-label': 'Разделы' });
     const tabMap = new Map();
     let sidebarTab = 'dialogs';
     for (const [id, label, iconSvg] of [
-        ['dialogs', 'Диалоги', ICONS.chat],
+        ['dialogs', 'Чаты', ICONS.chat],
         ['story', 'Сюжет', ICONS.plot],
+        ['relation', 'Связь', ICONS.heart],
         ['themes', 'Темы', ICONS.palette],
     ]) {
-        const b = el('button', `svz-sb-tab ${id === 'dialogs' ? 'active' : ''}`, { type: 'button', 'data-tab': id });
+        const b = el('button', `svz-sb-bnav ${id === 'dialogs' ? 'active' : ''}`, { type: 'button', 'data-tab': id });
         b.innerHTML = `<span class="svz-sb-tab-ico">${iconSvg}</span><span>${label}</span>`;
         b.addEventListener('click', () => switchSidebarTab(id));
         tabMap.set(id, b);
         navTabs.append(b);
     }
 
-    const sbBody = el('div', 'svz-sb-body');
-    sidebar.append(sbFx, sbHead, charBar, navTabs, sbBody);
+    sidebar.append(sbFx, sbDeviceSlot, sbHead, charBar, sbBody, navTabs, charSheet);
 
-    // Правая область активного диалога или настройки сюжета
+    // Правая сцена: один крестик (либо в чате .svz-header-close, либо .svz-stage-close на пустом экране/настройке)
     const stage = el('section', 'svz-stage');
     const stageFx = el('div', 'svz-stage-fx', { 'aria-hidden': 'true' });
+    const stageCloseBtn = iconBtn('svz-stage-close', 'Закрыть Связь (Esc)', ICONS.close);
     const stageContent = el('div', 'svz-stage-content');
     const setupPane = el('div', 'svz-setup-pane');
     setupPane.hidden = true;
@@ -124,28 +153,104 @@ export async function openHub(opts = {}) {
     const phTitle = el('h2', 'svz-stage-title');
     phTitle.textContent = 'Связь готова';
     const phSub = el('p', 'svz-stage-sub');
-    phSub.textContent = 'Откройте диалог с персонажем, настройте хоррор/выживание/средневековье с НПС или выберите тему оформления.';
+    phSub.textContent = 'Откройте диалог с персонажем, настройте сюжет с НПС, отношения или тему мессенджера.';
     const phOpenMain = el('button', 'svz-stage-cta', { type: 'button' });
-    phOpenMain.textContent = 'Открыть основной диалог';
+    phOpenMain.textContent = 'Открыть переписку';
     const phSetupBtn = el('button', 'svz-stage-ghost', { type: 'button' });
     phSetupBtn.textContent = '🎬 Настроить сюжет и НПС';
     placeholder.append(phEmblem, phTitle, phSub, phOpenMain, phSetupBtn);
 
     stageContent.append(placeholder, setupPane);
-    stage.append(stageFx, stageContent);
+    stage.append(stageFx, stageCloseBtn, stageContent);
     root.append(sidebar, stage);
 
     let closed = false;
-    let activeThread = null; // { kind: 'main' | 'npc', avatar, npcId? }
+    let activeThread = null;
     let sidebarCollapsed = false;
     let setupGenre = 'horror';
     let setupSource = 'fresh';
     let setupAutoTheme = true;
     let setupHook = '';
+    let proactiveSending = false;
+
+    function getChars() {
+        const c = getCtx();
+        return (Array.isArray(c.characters) ? c.characters : []).filter(ch => ch && validAvatar(ch.avatar));
+    }
 
     function getHostChar() {
-        const c = getCtx();
-        return (Array.isArray(c.characters) ? c.characters : []).find(ch => ch?.avatar === hostAvatar) || null;
+        return getChars().find(ch => ch.avatar === hostAvatar) || null;
+    }
+
+    function updateStageCloseVisibility() {
+        const hasChatScreen = Boolean(stageContent.querySelector('.svz-screen'));
+        stageCloseBtn.hidden = hasChatScreen;
+    }
+
+    function renderCharPickerHeader() {
+        const ch = getHostChar();
+        if (!ch) {
+            cpName.textContent = 'Выберите персонажа';
+            cpMeta.textContent = 'Нет персонажей в таверне';
+            cpAv.hidden = true;
+            return;
+        }
+        const rel = getRelationship(ch.avatar);
+        const stg = relationshipStage(rel);
+        cpAv.hidden = false;
+        cpAv.src = avatarSrc(ch.avatar);
+        cpName.textContent = ch.name;
+        cpMeta.textContent = `${stg.emoji} ${stg.label} · ♥ ${rel.affection}`;
+    }
+
+    function renderCharPopoverList() {
+        const q = cpSearch.value.trim().toLowerCase();
+        const s = getSettings();
+        const chars = getChars().filter(ch => !q || ch.name.toLowerCase().includes(q));
+        cpList.replaceChildren();
+        for (const ch of chars) {
+            const rel = getRelationship(ch.avatar);
+            const stg = relationshipStage(rel);
+            const isProactive = s.proactiveEnabled && s.proactiveChars.includes(ch.avatar);
+            const row = el('button', `svz-cp-opt ${ch.avatar === hostAvatar ? 'active' : ''}`, { type: 'button' });
+            row.innerHTML = `
+                <img class="svz-cp-opt-av" src="${avatarSrc(ch.avatar)}" alt="" loading="lazy">
+                <div class="svz-cp-opt-info">
+                    <strong>${ch.name}</strong>
+                    <span>${stg.emoji} ${stg.label} · ♥ ${rel.affection}${isProactive ? ' · ⚡ сам пишет' : ''}</span>
+                </div>`;
+            row.addEventListener('click', () => selectHostChar(ch.avatar));
+            cpList.append(row);
+        }
+        if (!chars.length) {
+            const none = el('div', 'svz-list-hint');
+            none.textContent = 'Никто не найден';
+            cpList.append(none);
+        }
+    }
+
+    function toggleCharPopover(force) {
+        const next = typeof force === 'boolean' ? force : charSheet.hidden;
+        charSheet.hidden = !next;
+        charPickerBtn.setAttribute('aria-expanded', String(next));
+        if (next) {
+            renderCharPopoverList();
+            cpSearch.focus();
+        }
+    }
+
+    function selectHostChar(avatar) {
+        hostAvatar = avatar || null;
+        charSheet.hidden = true;
+        charPickerBtn.setAttribute('aria-expanded', 'false');
+        activeThread = null;
+        setupPane.hidden = true;
+        placeholder.hidden = false;
+        opts.onHideScreen?.();
+        applyThemeAttrs();
+        renderSidebarBody();
+        updateStageCloseVisibility();
+        if (hostAvatar && window.innerWidth >= DESKTOP_BP) openMainDialog(hostAvatar);
     }
 
     function applyThemeAttrs(settings = getSettings()) {
@@ -159,11 +264,13 @@ export async function openHub(opts = {}) {
         brandIcon.innerHTML = meta.emblem;
         stageFx.innerHTML = themeDecorMarkup(meta.id);
         sbFx.innerHTML = sidebarDecorMarkup(meta.id);
+        sbDeviceSlot.innerHTML = deviceStatusBarMarkup(meta.id);
         const ch = getHostChar();
         const st = hostAvatar ? getStory(hostAvatar, ch?.name) : null;
         brandTitle.textContent = st?.mode === 'story' && st.title ? st.title : (ch?.name || meta.name);
         brandSub.textContent = meta.sidebarSub || meta.hudTag;
         phEmblem.innerHTML = meta.emblem;
+        renderCharPickerHeader();
 
         animBtn.classList.toggle('active', settings.uiAnimations);
         animBtn.title = settings.uiAnimations ? 'Анимации: ВКЛ (нажмите, чтобы выключить)' : 'Анимации: ВЫКЛ';
@@ -177,83 +284,8 @@ export async function openHub(opts = {}) {
         renderSidebarBody();
     }
 
-    function renderDialogsTab() {
-        const ch = getHostChar();
-        if (!ch) {
-            const empty = el('div', 'svz-list-empty');
-            empty.textContent = 'Выберите персонажа сверху, чтобы начать.';
-            sbBody.append(empty);
-            return;
-        }
-        const recent = getRecentMap()[ch.avatar];
-        const story = getStory(ch.avatar, ch.name);
-        const now = Date.now();
-        const mainOnline = Boolean(recent?.ts && !recent?.lastFromUser && now - recent.ts < ONLINE_AFTER_MESSAGE_MS);
-
-        const list = el('div', 'svz-dialog-list', { role: 'list' });
-
-        // 1. Главный персонаж
-        const mainCard = buildThreadCard({
-            title: ch.name,
-            badge: story.mode === 'story' ? 'Главный' : 'Чат',
-            avatarUrl: `/thumbnail?type=avatar&file=${encodeURIComponent(ch.avatar)}`,
-            snippet: recent?.snippet || 'Нажмите, чтобы написать персонажу',
-            ts: recent?.ts,
-            unread: Number(recent?.unread) || 0,
-            online: mainOnline,
-            active: activeThread?.kind === 'main' && activeThread.avatar === ch.avatar && setupPane.hidden,
-            onClick: () => openMainDialog(ch.avatar),
-        });
-        list.append(mainCard);
-
-        // 2. НПС текущего сюжета
-        if (story.mode === 'story') {
-            const sec = el('div', 'svz-list-section');
-            sec.textContent = `Персонажи сюжета · ${genreMeta(story.genre).name}`;
-            list.append(sec);
-
-            if (!story.npcs.length) {
-                const hint = el('div', 'svz-list-hint');
-                hint.textContent = 'НПС ещё не написали — нажмите «Событие НПС» ниже или продолжайте диалог.';
-                list.append(hint);
-            }
-            for (const npc of story.npcs) {
-                const lastMsg = npc.messages.at(-1);
-                const npcCard = buildThreadCard({
-                    title: npc.name,
-                    badge: npc.role,
-                    color: npc.color,
-                    snippet: lastMsg?.text || 'Новый контакт в сюжете',
-                    ts: lastMsg?.ts,
-                    unread: npc.unread,
-                    online: true,
-                    active: activeThread?.kind === 'npc' && activeThread.npcId === npc.id && setupPane.hidden,
-                    onClick: () => openNpcDialog(ch, npc.id),
-                });
-                list.append(npcCard);
-            }
-        }
-
-        // Кнопки управления сюжетом внизу списка диалогов
-        const foot = el('div', 'svz-dialogs-actions');
-        const setupBtn = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
-        setupBtn.textContent = story.mode === 'story' ? '🎬 Параметры сюжета' : '🎬 Запустить сюжет и НПС';
-        setupBtn.addEventListener('click', () => openStorySetup());
-        foot.append(setupBtn);
-
-        if (story.mode === 'story') {
-            const eventBtn = el('button', 'svz-act-btn', { type: 'button' });
-            eventBtn.innerHTML = `${ICONS.bolt}<span>${isStoryBusy(ch.avatar) ? 'НПС пишет…' : 'Событие НПС'}</span>`;
-            eventBtn.disabled = isStoryBusy(ch.avatar);
-            eventBtn.addEventListener('click', () => opts.onTriggerEvent?.(ch, activeThread?.npcId));
-            foot.append(eventBtn);
-        }
-
-        sbBody.append(list, foot);
-    }
-
-    function buildThreadCard({ title, badge, avatarUrl, color, snippet, ts, unread, online, active, onClick }) {
-        const item = el('button', `svz-dialog-item ${active ? 'active' : ''}`, { type: 'button', role: 'listitem' });
+    function buildThreadCard({ title, badge, avatarUrl, color, snippet, ts, unread, online, active, onClick, onDelete }) {
+        const item = el('div', `svz-dialog-item ${active ? 'active' : ''}`, { role: 'listitem', tabindex: '0' });
         const avWrap = el('div', 'svz-dialog-av-wrap');
         const fallback = el('span', 'svz-dialog-av-fallback');
         fallback.textContent = String(title || '?').trim().slice(0, 1).toUpperCase();
@@ -288,10 +320,125 @@ export async function openHub(opts = {}) {
             b.textContent = unread > 99 ? '99+' : String(unread);
             bottom.append(b);
         }
+        if (onDelete) {
+            const del = el('button', 'svz-dialog-del', { type: 'button', title: 'Удалить контакт', 'aria-label': 'Удалить контакт' });
+            del.textContent = '×';
+            let armed = false;
+            let timer = 0;
+            del.addEventListener('click', e => {
+                e.stopPropagation();
+                if (!armed) {
+                    armed = true;
+                    del.classList.add('armed');
+                    del.title = 'Нажми ещё раз, чтобы удалить';
+                    timer = setTimeout(() => { armed = false; del.classList.remove('armed'); del.title = 'Удалить контакт'; }, 3000);
+                    return;
+                }
+                clearTimeout(timer);
+                onDelete();
+            });
+            bottom.append(del);
+        }
         info.append(top, bottom);
         item.append(avWrap, info);
         item.addEventListener('click', onClick);
+        item.addEventListener('keydown', e => {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick?.(); }
+        });
         return item;
+    }
+
+    function renderDialogsTab() {
+        const ch = getHostChar();
+        if (!ch) {
+            const empty = el('div', 'svz-list-empty');
+            empty.textContent = 'Выберите персонажа сверху, чтобы начать.';
+            sbBody.append(empty);
+            return;
+        }
+        const recentMap = getRecentMap();
+        const recent = recentMap[ch.avatar];
+        const story = getStory(ch.avatar, ch.name);
+        const now = Date.now();
+        const mainOnline = Boolean(recent?.ts && !recent?.lastFromUser && now - recent.ts < ONLINE_AFTER_MESSAGE_MS);
+
+        const list = el('div', 'svz-dialog-list', { role: 'list' });
+
+        // 1. Главный выбранный персонаж (строго без посторонних персонажей ST)
+        list.append(buildThreadCard({
+            title: ch.name,
+            badge: story.mode === 'story' ? 'Главный' : 'Чат',
+            avatarUrl: avatarSrc(ch.avatar),
+            snippet: recent?.snippet || 'Нажмите, чтобы написать персонажу',
+            ts: recent?.ts,
+            unread: Number(recent?.unread) || 0,
+            online: mainOnline,
+            active: activeThread?.kind === 'main' && activeThread.avatar === ch.avatar && setupPane.hidden,
+            onClick: () => openMainDialog(ch.avatar),
+        }));
+
+        // 2. Контакты сюжета ЭТОГО персонажа (или приглашение запустить ролевой сюжет)
+        if (story.mode === 'story') {
+            if (story.objective || story.hook) {
+                const quest = el('div', 'svz-quest-banner');
+                quest.innerHTML = `
+                    <div class="svz-quest-head">🎯 Глава ${story.chapter} · ${genreMeta(story.genre).name}</div>
+                    <div class="svz-quest-text">${story.objective || story.hook}</div>`;
+                list.append(quest);
+            }
+
+            const sec = el('div', 'svz-list-section');
+            sec.textContent = `Контакты сюжета (${story.npcs.length})`;
+            list.append(sec);
+
+            if (!story.npcs.length) {
+                const hint = el('div', 'svz-list-hint');
+                hint.textContent = 'Контактов пока нет — нажмите «⚡ Следующий поворот», чтобы появился участник истории.';
+                list.append(hint);
+            }
+            for (const npc of story.npcs) {
+                const lastMsg = npc.messages.at(-1);
+                const snipText = lastMsg
+                    ? (lastMsg.text || (lastMsg.forward?.text ? `↪ ${lastMsg.forward.text}` : ''))
+                    : (npc.bio || 'Новый контакт в сюжете');
+                list.append(buildThreadCard({
+                    title: npc.name,
+                    badge: npc.role,
+                    color: npc.color,
+                    snippet: snipText,
+                    ts: lastMsg?.ts,
+                    unread: npc.unread,
+                    online: true,
+                    active: activeThread?.kind === 'npc' && activeThread.npcId === npc.id && setupPane.hidden,
+                    onClick: () => openNpcDialog(ch, npc.id),
+                    onDelete: () => {
+                        removeStoryNpc(ch.avatar, npc.id);
+                        if (activeThread?.kind === 'npc' && activeThread.npcId === npc.id) openMainDialog(ch.avatar);
+                    },
+                }));
+            }
+
+            const foot = el('div', 'svz-dialogs-actions');
+            const eventBtn = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
+            eventBtn.innerHTML = `${ICONS.bolt}<span>${isStoryBusy(ch.avatar) ? 'Развитие сюжета…' : 'Следующий поворот'}</span>`;
+            eventBtn.disabled = isStoryBusy(ch.avatar);
+            eventBtn.addEventListener('click', () => opts.onTriggerEvent?.(ch, activeThread?.npcId));
+            foot.append(eventBtn);
+            sbBody.append(list, foot);
+            return;
+        }
+
+        const invite = el('div', 'svz-story-invite');
+        invite.innerHTML = `
+            <strong>🎭 Сюжетная история · ${ch.name}</strong>
+            <p>Запустите ролевой сюжет с живыми контактами, целями и пересылкой сообщений внутри мира ${ch.name}.</p>`;
+        const startBtn = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
+        startBtn.textContent = '🎬 Выбрать жанр и начать сюжет';
+        startBtn.addEventListener('click', () => openStorySetup());
+        invite.append(startBtn);
+        list.append(invite);
+
+        sbBody.append(list);
     }
 
     function renderStoryTab() {
@@ -302,9 +449,9 @@ export async function openHub(opts = {}) {
 
         if (st.mode !== 'story') {
             const box = el('div', 'svz-side-card');
-            box.innerHTML = `<h3>Сюжет не запущен</h3><p class="svz-side-muted">Сейчас включена обычная переписка с <b>${ch.name}</b>. Нажмите кнопку ниже, чтобы выбрать жанр (хоррор, выживание, бункер, киберпанк, средневековье…) и подключить живых НПС с уведомлениями.</p>`;
+            box.innerHTML = `<h3>Сюжет не запущен</h3><p class="svz-side-muted">Сейчас идёт обычная переписка с <b>${ch.name}</b>. Выберите жанр, чтобы появились сюжетные НПС, общая цель и улики — причём каждый знает только свою переписку.</p>`;
             const go = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
-            go.textContent = '🎬 Настроить сюжет';
+            go.textContent = '🎬 Выбрать жанр и начать';
             go.addEventListener('click', () => openStorySetup());
             box.append(go);
             panel.append(box);
@@ -317,12 +464,73 @@ export async function openHub(opts = {}) {
         card.innerHTML = `
             <div class="svz-side-row"><strong>${st.title || ch.name}</strong><span class="svz-dialog-pin">${g.name}</span></div>
             ${st.hook ? `<p class="svz-side-muted">${st.hook}</p>` : ''}
+            ${st.objective ? `<div class="svz-quest-banner svz-quest-banner--inline"><div class="svz-quest-head">🎯 Текущая цель</div><div class="svz-quest-text">${st.objective}</div></div>` : ''}
             <div class="svz-side-row" style="font-size:12px;"><span>Глава ${st.chapter}</span><span>Напряжение: <b>${st.tension}%</b></span></div>
             <div class="svz-tension-bar"><span style="width:${st.tension}%"></span></div>`;
         panel.append(card);
 
-        // Настройки проактивности НПС
-        const autoCard = el('div', 'svz-side-card');
+        const npcsCard = el('div', 'svz-side-card');
+        const nHead = el('strong');
+        nHead.textContent = `Участники истории (${st.npcs.length})`;
+        npcsCard.append(nHead);
+        if (!st.npcs.length) {
+            const none = el('div', 'svz-side-muted');
+            none.textContent = 'Пока никто не вышел на связь.';
+            npcsCard.append(none);
+        } else {
+            for (const npc of st.npcs) {
+                const row = el('div', 'svz-npc-dossier');
+                const openBtn = el('button', 'svz-npc-dossier-main', { type: 'button' });
+                openBtn.innerHTML = `<strong>${npc.name} <span>· ${npc.role}</span></strong>${npc.bio ? `<small>${npc.bio}</small>` : ''}`;
+                openBtn.addEventListener('click', () => openNpcDialog(ch, npc.id));
+                const delBtn = el('button', 'svz-clue-del', { type: 'button', title: 'Удалить контакт' });
+                delBtn.textContent = '×';
+                let armed = false;
+                let timer = 0;
+                delBtn.addEventListener('click', () => {
+                    if (!armed) {
+                        armed = true;
+                        delBtn.textContent = '?';
+                        timer = setTimeout(() => { armed = false; delBtn.textContent = '×'; }, 3000);
+                        return;
+                    }
+                    clearTimeout(timer);
+                    removeStoryNpc(ch.avatar, npc.id);
+                    if (activeThread?.kind === 'npc' && activeThread.npcId === npc.id) openMainDialog(ch.avatar);
+                });
+                row.append(openBtn, delBtn);
+                npcsCard.append(row);
+            }
+        }
+        panel.append(npcsCard);
+
+        const cluesCard = el('div', 'svz-side-card');
+        const cHead = el('strong');
+        cHead.textContent = `Улики и зацепки (${st.clues.length})`;
+        cluesCard.append(cHead);
+        if (!st.clues.length) {
+            const none = el('div', 'svz-side-muted');
+            none.textContent = 'Пока пусто. Пересылай (↪) важные сообщения между контактами, чтобы двигать расследование.';
+            cluesCard.append(none);
+        } else {
+            for (const c of st.clues) {
+                const row = el('div', 'svz-clue-row');
+                const txt = el('span');
+                txt.textContent = `• ${c.text}`;
+                const del = el('button', 'svz-clue-del', { type: 'button', title: 'Убрать' });
+                del.textContent = '×';
+                del.addEventListener('click', () => removeStoryClue(ch.avatar, c.id));
+                row.append(txt, del);
+                cluesCard.append(row);
+            }
+        }
+        panel.append(cluesCard);
+
+        const autoDetails = el('details', 'svz-side-details');
+        const autoSum = el('summary');
+        autoSum.textContent = '⚙️ Настройки авто-событий';
+        autoDetails.append(autoSum);
+        const autoInner = el('div', 'svz-side-details-body');
         const autoLbl = el('label', 'svz-drawer-toggle');
         const autoChk = el('input', '', { type: 'checkbox' });
         autoChk.checked = st.autoNpcEvents;
@@ -342,45 +550,22 @@ export async function openHub(opts = {}) {
             saveStory({ ...getStory(ch.avatar, ch.name), autoNpcSilenceMin: Number(minInp.value) || 5 });
         });
         minRow.append(minLbl, minInp);
-        autoCard.append(autoLbl, minRow);
-        panel.append(autoCard);
+        autoInner.append(autoLbl, minRow);
+        autoDetails.append(autoInner);
+        panel.append(autoDetails);
 
-        // Улики
-        const cluesCard = el('div', 'svz-side-card');
-        const cHead = el('strong');
-        cHead.textContent = `Улики и зацепки (${st.clues.length})`;
-        cluesCard.append(cHead);
-        if (!st.clues.length) {
-            const none = el('div', 'svz-side-muted');
-            none.textContent = 'Пока пусто.';
-            cluesCard.append(none);
-        } else {
-            for (const c of st.clues) {
-                const row = el('div', 'svz-clue-row');
-                const txt = el('span');
-                txt.textContent = `• ${c.text}`;
-                const del = el('button', 'svz-clue-del', { type: 'button', title: 'Убрать' });
-                del.textContent = '×';
-                del.addEventListener('click', () => removeStoryClue(ch.avatar, c.id));
-                row.append(txt, del);
-                cluesCard.append(row);
-            }
-        }
-        panel.append(cluesCard);
-
-        // Действия
         const btns = el('div', 'svz-side-actions');
         const evBtn = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
-        evBtn.textContent = isStoryBusy(ch.avatar) ? 'НПС пишет…' : '⚡ Вызвать событие НПС';
+        evBtn.textContent = isStoryBusy(ch.avatar) ? 'Развитие сюжета…' : '⚡ Следующий поворот';
         evBtn.disabled = isStoryBusy(ch.avatar);
         evBtn.addEventListener('click', () => opts.onTriggerEvent?.(ch, activeThread?.npcId));
 
         const reBtn = el('button', 'svz-act-btn', { type: 'button' });
-        reBtn.textContent = '🎬 Изменить / Новый сюжет';
+        reBtn.textContent = '🎬 Новый сюжет';
         reBtn.addEventListener('click', () => openStorySetup());
 
         const rstBtn = el('button', 'svz-act-btn svz-act-btn--danger', { type: 'button' });
-        rstBtn.textContent = 'Выключить сюжет (обычный чат)';
+        rstBtn.textContent = 'Завершить сюжет';
         rstBtn.addEventListener('click', () => {
             resetStory(ch.avatar, ch.name);
             openMainDialog(ch.avatar);
@@ -391,12 +576,113 @@ export async function openHub(opts = {}) {
         sbBody.append(panel);
     }
 
+    function renderRelationTab() {
+        const ch = getHostChar();
+        const panel = el('div', 'svz-side-panel');
+        if (!ch) return;
+
+        const rel = getRelationship(ch.avatar);
+        const stg = relationshipStage(rel);
+        const s = getSettings();
+        const isProactive = s.proactiveEnabled && s.proactiveChars.includes(ch.avatar);
+
+        // 1. Карточка отношений и шкалы Близости / Доверия
+        const relCard = el('div', 'svz-side-card');
+        relCard.innerHTML = `
+            <div class="svz-side-row">
+                <strong>${stg.emoji} ${stg.label}</strong>
+                <span class="svz-dialog-pin" style="color:${stg.color}">${ch.name}</span>
+            </div>
+            <div class="svz-rel-meter">
+                <div class="svz-side-row" style="font-size:12px;"><span>Близость</span><b>${rel.affection}/100</b></div>
+                <div class="svz-rel-bar"><span style="width:${rel.affection}%;background:#fb7185"></span></div>
+            </div>
+            <div class="svz-rel-meter">
+                <div class="svz-side-row" style="font-size:12px;"><span>Доверие</span><b>${rel.trust}/100</b></div>
+                <div class="svz-rel-bar"><span style="width:${rel.trust}%;background:#38bdf8"></span></div>
+            </div>`;
+
+        const preRow = el('div', 'svz-rel-presets');
+        for (const p of RELATIONSHIP_PRESETS) {
+            const b = el('button', 'svz-mode-chip', { type: 'button' });
+            b.textContent = p.label;
+            b.addEventListener('click', () => {
+                setRelationshipPreset(ch.avatar, p.id);
+                renderSidebarBody();
+                renderCharPickerHeader();
+            });
+            preRow.append(b);
+        }
+        relCard.append(preRow);
+        panel.append(relCard);
+
+        // 2. Проактивность — персонаж сам пишет первым
+        const proCard = el('div', 'svz-side-card');
+        const proLbl = el('label', 'svz-drawer-toggle');
+        const proChk = el('input', '', { type: 'checkbox' });
+        proChk.checked = isProactive;
+        proChk.addEventListener('change', () => {
+            const cur = getSettings();
+            const set = new Set(cur.proactiveChars || []);
+            if (proChk.checked) set.add(ch.avatar);
+            else set.delete(ch.avatar);
+            patchSettings({
+                proactiveEnabled: set.size > 0 ? true : cur.proactiveEnabled,
+                proactiveChars: [...set],
+            });
+        });
+        const proSpan = el('span');
+        proSpan.textContent = `${ch.name} может писать первым(ой) без твоего сообщения`;
+        proLbl.append(proChk, proSpan);
+
+        const proBtn = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
+        proBtn.textContent = proactiveSending ? 'Пишет сообщение…' : '⚡ Попросить написать сейчас';
+        proBtn.disabled = proactiveSending;
+        proBtn.addEventListener('click', async () => {
+            proactiveSending = true;
+            renderSidebarBody();
+            try {
+                await opts.onTriggerProactive?.(ch.avatar);
+            } catch (e) {
+                toast('error', e?.message || 'Персонаж не смог написать сейчас.');
+            } finally {
+                proactiveSending = false;
+                if (!closed) renderSidebarBody();
+            }
+        });
+        proCard.append(proLbl, proBtn);
+        panel.append(proCard);
+
+        // 3. Лента моментов отношений
+        const logCard = el('div', 'svz-side-card');
+        const lHead = el('strong');
+        lHead.textContent = 'Последние моменты';
+        logCard.append(lHead);
+        if (!rel.events.length) {
+            const m = el('div', 'svz-side-muted');
+            m.textContent = 'Пока нет зафиксированных событий — общайся с персонажем!';
+            logCard.append(m);
+        } else {
+            for (const ev of [...rel.events].reverse().slice(0, 8)) {
+                const row = el('div', 'svz-clue-row');
+                const txt = el('span');
+                txt.textContent = `• ${ev.label}`;
+                const tm = el('span', 'svz-side-muted');
+                tm.textContent = formatTime(ev.ts);
+                row.append(txt, tm);
+                logCard.append(row);
+            }
+        }
+        panel.append(logCard);
+
+        sbBody.append(panel);
+    }
+
     function renderThemesTab() {
         const s = getSettings();
         const meta = themeMeta(s.uiTheme);
         const panel = el('div', 'svz-side-panel');
 
-        // Светлая / Тёмная
         const modeRow = el('div', 'svz-drawer-modes');
         for (const [m, label] of [['dark', '🌙 Тёмная'], ['light', '☀️ Светлая']]) {
             const btn = el('button', `svz-mode-chip ${s.uiColorMode === m ? 'active' : ''}`, { type: 'button' });
@@ -408,7 +694,6 @@ export async function openHub(opts = {}) {
         }
         panel.append(modeRow);
 
-        // Галерея 9 тем с мини-превью
         const grid = el('div', 'svz-theme-gallery');
         for (const id of THEME_IDS) {
             const t = THEMES[id];
@@ -434,12 +719,11 @@ export async function openHub(opts = {}) {
         }
         panel.append(grid);
 
-        // Тумблеры анимаций/звуков/кнопки
         const toggles = el('div', 'svz-side-card');
         for (const [key, labelText] of [
-            ['uiAnimations', 'Анимации (сообщения, голосовые, споры, заставка)'],
+            ['uiAnimations', 'Анимации (сообщения, голосовые, частицы, заставка)'],
             ['uiSplash', 'Тематический экран загрузки при открытии'],
-            ['uiSounds', 'Тематические звуки (рация Метро, киберпанк, ворон…)'],
+            ['uiSounds', 'Оригинальные звуки уведомлений (Telegram, VK, F2F, Cyberpunk…)'],
             ['uiFab', 'Плавающая кнопка поверх таверны'],
         ]) {
             const lbl = el('label', 'svz-drawer-toggle');
@@ -459,7 +743,7 @@ export async function openHub(opts = {}) {
             showStoryNotification({
                 sender: ch?.name || 'Неизвестный',
                 role: 'Сюжетное событие',
-                text: '«Слышишь? В коридоре кто-то есть. Быстро запри дверь и напиши, как доберёшься…»',
+                text: 'Слышишь? В коридоре кто-то есть. Быстро запри дверь и напиши мне…',
                 onClick: () => ch?.avatar && openMainDialog(ch.avatar),
             });
         });
@@ -472,6 +756,7 @@ export async function openHub(opts = {}) {
     function renderSidebarBody() {
         sbBody.replaceChildren();
         if (sidebarTab === 'story') renderStoryTab();
+        else if (sidebarTab === 'relation') renderRelationTab();
         else if (sidebarTab === 'themes') renderThemesTab();
         else renderDialogsTab();
     }
@@ -498,10 +783,9 @@ export async function openHub(opts = {}) {
         wrap.append(topBar);
 
         const desc = el('p', 'svz-setup-desc');
-        desc.textContent = 'Выберите режим и жанр: в сюжетном режиме вокруг вашей переписки с персонажем оживает мир — появляются НПС-контакты, улики и внезапные уведомления.';
+        desc.textContent = 'Выберите режим и жанр: НПС-персонажи будут писать вам прямо в телефон как живые участники истории, без авторского текста.';
         wrap.append(desc);
 
-        // Жанры
         const gLabel = el('div', 'svz-setup-label');
         gLabel.textContent = 'Жанр и атмосфера';
         const gGrid = el('div', 'svz-genre-grid');
@@ -517,24 +801,50 @@ export async function openHub(opts = {}) {
         wrap.append(gLabel, gGrid);
 
         if (setupGenre !== 'normal') {
-            // Откуда брать завязку
-            const srcRow = el('div', 'svz-setup-sources');
-            for (const [sid, slabel] of [
-                ['fresh', '✨ Придумать завязку по карточке'],
-                ['from_st', '📜 Продолжить из текущего чата таверны'],
-            ]) {
-                const sb = el('button', `svz-mode-chip ${setupSource === sid ? 'active' : ''}`, { type: 'button' });
-                sb.textContent = slabel;
-                sb.addEventListener('click', () => { setupSource = sid; renderStorySetup(); });
-                srcRow.append(sb);
+            const ctx = getCtx();
+            const activeStChar = !ctx?.groupId && ctx?.characterId != null ? ctx?.characters?.[ctx.characterId] : null;
+            const canUseStChat = Boolean(
+                activeStChar?.avatar === ch.avatar
+                && Array.isArray(ctx?.chat)
+                && ctx.chat.some(m => m && !m.is_system && String(m.mes || '').trim()),
+            );
+            if (!canUseStChat) setupSource = 'fresh';
+            if (canUseStChat) {
+                const srcRow = el('div', 'svz-setup-sources');
+                for (const [sid, slabel] of [
+                    ['fresh', '✨ Придумать новую историю'],
+                    ['from_st', '📜 Продолжить из чата таверны'],
+                ]) {
+                    const sb = el('button', `svz-mode-chip ${setupSource === sid ? 'active' : ''}`, { type: 'button' });
+                    sb.textContent = slabel;
+                    sb.addEventListener('click', () => { setupSource = sid; renderStorySetup(); });
+                    srcRow.append(sb);
+                }
+                wrap.append(srcRow);
             }
-            wrap.append(srcRow);
+
+            const ideas = STORY_IDEAS[setupGenre] || [];
+            if (ideas.length) {
+                const iLbl = el('div', 'svz-setup-label');
+                iLbl.textContent = 'Готовые идеи завязки (в 1 клик)';
+                const iWrap = el('div', 'svz-setup-ideas');
+                for (const idea of ideas) {
+                    const chip = el('button', `svz-idea-chip ${setupHook.trim() === idea ? 'active' : ''}`, { type: 'button' });
+                    chip.textContent = idea;
+                    chip.addEventListener('click', () => {
+                        setupHook = idea;
+                        renderStorySetup();
+                    });
+                    iWrap.append(chip);
+                }
+                wrap.append(iLbl, iWrap);
+            }
 
             const hookLbl = el('div', 'svz-setup-label');
             hookLbl.textContent = 'Своя завязка или пожелание (необязательно)';
             const hookArea = el('textarea', 'svz-setup-textarea', {
                 rows: '2',
-                placeholder: 'Например: пропал наш общий друг в секторе 4, или начни с загадочного письма…',
+                placeholder: 'Опиши свою сцену, тайну или выбери идею выше…',
             });
             hookArea.value = setupHook;
             hookArea.addEventListener('input', () => { setupHook = hookArea.value; });
@@ -601,8 +911,8 @@ export async function openHub(opts = {}) {
     function openStorySetup() {
         setupPane.hidden = false;
         placeholder.hidden = true;
-        // Скрываем активный экран переписки, не уничтожая его, либо закрываем на время настройки
         opts.onHideScreen?.();
+        updateStageCloseVisibility();
         renderStorySetup();
         setView('chat');
     }
@@ -613,8 +923,9 @@ export async function openHub(opts = {}) {
         activeThread = { kind: 'main', avatar };
         markDialogRead(avatar);
         setView('chat');
+        applyThemeAttrs();
         renderSidebarBody();
-        opts.onOpenMain?.(avatar);
+        void Promise.resolve(opts.onOpenMain?.(avatar)).finally(() => updateStageCloseVisibility());
     }
 
     function openNpcDialog(ch, npcId) {
@@ -623,8 +934,9 @@ export async function openHub(opts = {}) {
         activeThread = { kind: 'npc', avatar: ch.avatar, npcId };
         markNpcRead(ch.avatar, npcId);
         setView('chat');
+        applyThemeAttrs();
         renderSidebarBody();
-        opts.onOpenNpc?.(ch, npcId);
+        void Promise.resolve(opts.onOpenNpc?.(ch, npcId)).finally(() => updateStageCloseVisibility());
     }
 
     function setView(view) {
@@ -649,15 +961,11 @@ export async function openHub(opts = {}) {
         root.dataset.svzDesktop = window.innerWidth >= DESKTOP_BP ? 'true' : 'false';
     }
 
-    charSelect.addEventListener('change', () => {
-        hostAvatar = charSelect.value || null;
-        activeThread = null;
-        setupPane.hidden = true;
-        placeholder.hidden = false;
-        opts.onHideScreen?.();
-        applyThemeAttrs();
-        renderSidebarBody();
-        if (hostAvatar && window.innerWidth >= DESKTOP_BP) openMainDialog(hostAvatar);
+    charPickerBtn.addEventListener('click', () => toggleCharPopover());
+    csClose.addEventListener('click', () => toggleCharPopover(false));
+    cpSearch.addEventListener('input', renderCharPopoverList);
+    root.addEventListener('pointerdown', e => {
+        if (!charSheet.hidden && !charBar.contains(e.target) && !charSheet.contains(e.target)) toggleCharPopover(false);
     });
 
     animBtn.addEventListener('click', () => patchSettings({ uiAnimations: !getSettings().uiAnimations }));
@@ -667,11 +975,99 @@ export async function openHub(opts = {}) {
         if (next) playUiSound(getSettings().uiTheme, 'tap', true);
     });
     closeBtn.addEventListener('click', () => close());
+    stageCloseBtn.addEventListener('click', () => close());
     phOpenMain.addEventListener('click', () => { if (hostAvatar) openMainDialog(hostAvatar); });
     phSetupBtn.addEventListener('click', () => openStorySetup());
 
+    function openForwardModal({ view, sourceKind = 'main', sourceName = '', sourceNpcId = null, onConfirm } = {}) {
+        root.querySelector('.svz-fwd-backdrop')?.remove();
+        const ch = getHostChar();
+        if (!ch || !view) return;
+        const st = getStory(ch.avatar, ch.name);
+
+        const targets = [];
+        if (sourceKind !== 'main') {
+            targets.push({
+                kind: 'main',
+                npcId: null,
+                name: ch.name,
+                role: 'Главный персонаж',
+                avatarUrl: avatarSrc(ch.avatar),
+            });
+        }
+        if (st.mode === 'story') {
+            for (const npc of st.npcs) {
+                if (sourceKind === 'npc' && npc.id === sourceNpcId) continue;
+                targets.push({
+                    kind: 'npc',
+                    npcId: npc.id,
+                    name: npc.name,
+                    role: npc.role || 'Контакт сюжета',
+                    color: npc.color,
+                });
+            }
+        }
+
+        const backdrop = el('div', 'svz-fwd-backdrop');
+        const modal = el('div', 'svz-fwd-modal', { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Переслать сообщение' });
+        const head = el('div', 'svz-fwd-head');
+        const title = el('strong');
+        title.textContent = '↪ Переслать сообщение';
+        const closeModalBtn = iconBtn('svz-fwd-close', 'Отмена', ICONS.close);
+        head.append(title, closeModalBtn);
+
+        const rawSnippet = String(view.text || view.forward?.text || view.caption || '').trim();
+        const preview = el('div', 'svz-fwd-preview');
+        preview.innerHTML = `<span class="svz-fwd-from">От: ${view.isUser ? 'Ты' : (sourceName || ch.name)}</span><div>${rawSnippet.slice(0, 180)}${rawSnippet.length > 180 ? '…' : ''}</div>`;
+
+        const commentInp = el('input', 'svz-fwd-comment', {
+            type: 'text',
+            placeholder: 'Комментарий (необязательно)…',
+        });
+
+        const targetsWrap = el('div', 'svz-fwd-targets');
+        if (!targets.length) {
+            const hint = el('div', 'svz-list-hint');
+            hint.textContent = `В истории ${ch.name} пока нет других контактов. Запусти сюжет во вкладке «Сюжет», чтобы появились НПС для пересылки.`;
+            const goBtn = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
+            goBtn.textContent = '🎬 Настроить сюжет';
+            goBtn.addEventListener('click', () => {
+                backdrop.remove();
+                openStorySetup();
+            });
+            targetsWrap.append(hint, goBtn);
+        } else {
+            const lbl = el('div', 'svz-setup-label');
+            lbl.textContent = `Кому переслать (внутри истории ${ch.name}):`;
+            targetsWrap.append(lbl);
+            for (const t of targets) {
+                const btn = el('button', 'svz-fwd-target', { type: 'button' });
+                const avHtml = t.avatarUrl
+                    ? `<img class="svz-cp-opt-av" src="${t.avatarUrl}" alt="">`
+                    : `<span class="svz-fwd-av-dot" style="background:${t.color || 'var(--svz-accent)'}">${t.name.slice(0, 1).toUpperCase()}</span>`;
+                btn.innerHTML = `${avHtml}<div class="svz-cp-opt-info"><strong>${t.name}</strong><span>${t.role}</span></div><span class="svz-fwd-send-ico">↪</span>`;
+                btn.addEventListener('click', () => {
+                    const comment = commentInp.value.trim();
+                    backdrop.remove();
+                    onConfirm?.({ targetKind: t.kind, targetNpcId: t.npcId, targetName: t.name, comment });
+                });
+                targetsWrap.append(btn);
+            }
+        }
+
+        closeModalBtn.addEventListener('click', () => backdrop.remove());
+        backdrop.addEventListener('click', e => { if (e.target === backdrop) backdrop.remove(); });
+        modal.append(head, preview, commentInp, targetsWrap);
+        backdrop.append(modal);
+        root.append(backdrop);
+        commentInp.focus();
+    }
+
     const onKey = e => {
         if (e.key !== 'Escape') return;
+        const fwdModal = root.querySelector('.svz-fwd-backdrop');
+        if (fwdModal) { fwdModal.remove(); e.stopPropagation(); return; }
+        if (!charSheet.hidden) { toggleCharPopover(false); return; }
         if (stage.querySelector('.svz-photo-viewer[open]')) return;
         e.stopPropagation();
         close();
@@ -682,20 +1078,16 @@ export async function openHub(opts = {}) {
     window.visualViewport?.addEventListener('scroll', onResize);
 
     const unsubRecent = onRecentChanged(() => renderSidebarBody());
-    const unsubStory = onStoryChanged(() => {
-        applyThemeAttrs();
-        renderSidebarBody();
-    });
-    onSettingsChanged(next => {
-        applyThemeAttrs(next);
-        renderSidebarBody();
-    });
+    const unsubStory = onStoryChanged(() => { applyThemeAttrs(); renderSidebarBody(); });
+    const unsubRel = onRelationshipChanged(() => { renderCharPickerHeader(); if (sidebarTab === 'relation') renderSidebarBody(); });
+    onSettingsChanged(next => { applyThemeAttrs(next); renderSidebarBody(); });
 
     function close() {
         if (closed) return;
         closed = true;
         unsubRecent();
         unsubStory();
+        unsubRel();
         document.removeEventListener('keydown', onKey, true);
         window.removeEventListener('resize', onResize);
         window.visualViewport?.removeEventListener('resize', onResize);
@@ -714,6 +1106,7 @@ export async function openHub(opts = {}) {
         openMainDialog,
         openNpcDialog,
         openStorySetup,
+        openForwardModal,
         setView,
         toggleSidebar,
         isDesktop: () => window.innerWidth >= DESKTOP_BP,
@@ -727,6 +1120,7 @@ export async function openHub(opts = {}) {
     setView(opts.initialView || 'list');
     onResize();
     renderSidebarBody();
+    updateStageCloseVisibility();
     document.body.append(root);
     document.documentElement.classList.add('svz-lock');
 

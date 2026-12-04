@@ -79,7 +79,10 @@ try {
     const ev = getEventTypes(ctx).APP_READY;
     if (ev && ctx.eventSource) ctx.eventSource.on(ev, init);
     if (document.getElementById('extensionsMenu')) init();
-    else setTimeout(init, 3000);
+    else {
+        document.addEventListener('DOMContentLoaded', () => setTimeout(init, 400), { once: true });
+        setTimeout(init, 1000);
+    }
 } catch (e) {
     fail('не удалось запуститься', e);
 }

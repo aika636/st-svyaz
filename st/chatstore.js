@@ -600,6 +600,40 @@ function conversationFor(avatar, file, chat) {
         });
     }
 
+    function deleteMessage(id) {
+        return enqueue(() => withWriteLock(avatar, async () => {
+            checkActiveFile();
+            await refresh({ findExisting: true });
+            checkActiveFile();
+            unsaved = unsaved.filter(entry => messageId(entry.message) !== id);
+            const nextMessages = typeof id === 'number'
+                ? messages.filter((_, index) => index !== id)
+                : messages.filter(message => messageId(message) !== id);
+            if (hasFile && nextMessages.length !== messages.length) {
+                await writeFile(() => ({ header, messages: nextMessages }));
+                messageWritten(avatar);
+            }
+            return views();
+        }));
+    }
+
+    function clearMessages() {
+        return enqueue(() => withWriteLock(avatar, async () => {
+            checkActiveFile();
+            await refresh({ findExisting: true });
+            checkActiveFile();
+            unsaved = [];
+            if (hasFile) {
+                const svyaz = { ...header.chat_metadata.svyaz, summaryResetId: newMessageId() };
+                delete svyaz.summary;
+                const nextHeader = { ...header, chat_metadata: { ...header.chat_metadata, svyaz } };
+                await writeFile(() => ({ header: nextHeader, messages: [] }));
+                messageWritten(avatar);
+            }
+            return [];
+        }));
+    }
+
     const flush = () => queue;
 
     function acquire() {
@@ -634,6 +668,14 @@ function conversationFor(avatar, file, chat) {
             async append(messageOrPrepare, options) {
                 requireOpen();
                 return append(messageOrPrepare, options);
+            },
+            async deleteMessage(id) {
+                requireOpen();
+                return deleteMessage(id);
+            },
+            async clearMessages() {
+                requireOpen();
+                return clearMessages();
             },
             async retry(id) {
                 requireOpen();

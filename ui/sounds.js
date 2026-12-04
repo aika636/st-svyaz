@@ -107,6 +107,24 @@ function synthNotifyFallback(c, themeId, urgent) {
         tone(c, 1046.5, 0.165, 0.30, 'sine', 0.038);
         tone(c, 1567.98, 0.22, 0.32, 'sine', 0.022);
         break;
+    case 'duskwood':
+        // Зашифрованный цифровой хакерский сигнал + низкий импульс
+        tone(c, 680, 0, 0.05, 'triangle', 0.045, 1020);
+        tone(c, 1360, 0.07, 0.09, 'sine', 0.045);
+        break;
+    case 'silenthill':
+        // Радиопомехи в тумане + тревожный диссонанс
+        noiseBurst(c, 0, 0.12, 0.05, 'bandpass', 1100, 2.2);
+        tone(c, 185, 0.02, 0.25, 'sine', 0.04);
+        tone(c, 196, 0.02, 0.25, 'sine', 0.035);
+        break;
+    case 'novella':
+        // Нежное романтичное фортепиано / шкатулка
+        tone(c, 587.33, 0, 0.18, 'sine', 0.045);
+        tone(c, 739.99, 0.07, 0.19, 'sine', 0.045);
+        tone(c, 880, 0.14, 0.22, 'sine', 0.042);
+        tone(c, 1174.66, 0.21, 0.26, 'sine', 0.03);
+        break;
     case 'vk':
         tone(c, 587, 0, 0.07, 'sine', 0.055);
         tone(c, 880, 0.06, 0.12, 'sine', 0.055);

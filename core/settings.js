@@ -3,7 +3,7 @@ import { normalizeTtsBaseUrl, voiceProfile } from './voice.js';
 export const LIMITS = Object.freeze({
     historyLength: { min: 4, max: 200 },
     summaryEvery: { min: 5, max: 200 },
-    maxTokens: { min: 32, max: 2000 },
+    maxTokens: { min: 32, max: 4096 },
     photosPerDay: { min: 0, max: 50 },
     voicePerDay: { min: 0, max: 200 },
     replyWait: { min: 0, max: 15000 },
@@ -18,7 +18,7 @@ export const LIMITS = Object.freeze({
 });
 
 export const UI_THEMES = Object.freeze([
-    'telegram', 'vk', 'cyberpunk', 'f2f', 'bunker', 'tlou', 'metro', 'medieval', 'mystic', 'tavern',
+    'telegram', 'vk', 'cyberpunk', 'f2f', 'duskwood', 'silenthill', 'novella', 'bunker', 'tlou', 'metro', 'medieval', 'mystic', 'tavern',
 ]);
 export const UI_COLOR_MODES = Object.freeze(['dark', 'light']);
 
@@ -41,7 +41,7 @@ export const DEFAULTS = Object.freeze({
     voicePerDay: 20,
     defaultVoice: null,
     voices: Object.freeze({}),
-    maxTokens: 300,
+    maxTokens: 1000,
     replyWait: 2500,
     extraPrompt: '',
     proactiveEnabled: false,

@@ -10,10 +10,13 @@ const MAX_TYPING_MS = 6000;
 const TYPING_VARIATION = 0.2;
 const CLOSING_QUOTES = new Map([['«', '»'], ['“', '”'], ['„', '“'], ['"', '"'], ["'", "'"]]);
 const ACTION = /(?<=^|[\s\p{P}])(?<!\*)\*([^\s*](?:[^*\n]*[^\s*])?)\*(?!\*)(?=$|[\s\p{P}])/gu;
+const PAREN_ACTION = /^\s*\([^()\n]{2,120}\)\s*$/gmu;
+const NARRATIVE_PREFIX = /^(?:(?:среди\s+ночи|поздно\s+ночью|внезапно|вдруг|через\s+минуту|на\s+телефон[^:\n]*|новое\s+)?(?:сообщение|смс|sms|письмо|весть|ответ)\s+(?:от|для|на)\s+[^:\n]{1,50}\s*:\s*|[^:\n]{1,36}\s+(?:пишет|написал[аи]?|отвечает|печатает|отправил[аи]?|прислал[аи]?)\s*:\s*)/iu;
 const MEDIA_TAG = /<\s*(?<closing>\/?)[ \t]*(?:(?<photo>photo)\s*|(?<voice>voice)\b(?<attrs>(?:[^>"'“”„‘’‚«»]|"[^"]*"|'[^']*'|“[^”]*”|„[^“]*“|‘[^’]*’|‚[^‘]*‘|«[^»]*»)*?))(?<selfClosing>\/?)\s*>/gi;
 const VOICE_EMOTION = /(?:^|\s)emo\s*=\s*(?:"([^"]*)"|'([^']*)'|“([^”]*)”|„([^“]*)“|‘([^’]*)’|‚([^‘]*)‘|«([^»]*)»|([^\s/]+(?:[ \t]+(?![\w:-]+[ \t]*=)[^\s/]+)?))/i;
 const DANGLING_VOICE_TAG = /<\s*\/?\s*voice\b[^>\n]*(?:>|$)/gim;
 const PUNCTUATION_ONLY = /^[\p{P}\s]+$/u;
+const LIST_BULLET = /^\s*(?:[-•]\s+|\*\s{2,}|\d+\.\s+)/u;
 
 function speakerPrefix(name) {
     if (!name?.trim()) return null;
@@ -22,8 +25,22 @@ function speakerPrefix(name) {
 }
 
 function stripThoughts(text) {
-    const withoutThoughts = text.replace(/<think\b[^>]*>[\s\S]*?<\/think\s*>/gi, '').trim();
-    return /^<think\b/i.test(withoutThoughts) ? '' : withoutThoughts;
+    const clean = text
+        .replace(/<(?:think|thought|reasoning|ooc)\b[^>]*>[\s\S]*?<\/\s*(?:think|thought|reasoning|ooc)\s*>/gi, '')
+        .replace(/<(?:think|thought|reasoning)\b[^>]*>[\s\S]*$/gi, '')
+        .replace(/\[OOC:[\s\S]*?\]/gi, '')
+        .replace(/^(?:Thinking\s+Process|Thoughts?)\s*:[\s\S]*?(?:\n{2,}|$)/i, '')
+        .trim();
+    return /^<(?:think|thought|reasoning)\b/i.test(clean) ? '' : clean;
+}
+
+function stripNarrativeWrappers(text, charPrefix) {
+    let out = String(text || '').trim().replace(LIST_BULLET, '').trim();
+    if (charPrefix) out = out.replace(charPrefix, '').trim();
+    out = out.replace(NARRATIVE_PREFIX, '').trim();
+    if (charPrefix) out = out.replace(charPrefix, '').trim();
+    out = out.replace(LIST_BULLET, '').trim();
+    return out;
 }
 
 function stripFence(text) {
@@ -181,8 +198,8 @@ export function parseReplyParts(text, { charName, userName, maxBubbles = DEFAULT
     for (const line of body.split('\n')) {
         const trimmed = line.trim();
         if (userPrefix?.test(trimmed)) break;
-        const content = charPrefix ? trimmed.replace(charPrefix, '') : trimmed;
-        if (/^<think\b/i.test(content)) break;
+        const content = stripNarrativeWrappers(trimmed, charPrefix);
+        if (/^<(?:think|thought|reasoning)\b/i.test(content)) break;
         lines.push(content);
     }
     const accepted = lines.join('\n').trim();
@@ -194,12 +211,17 @@ export function parseReplyParts(text, { charName, userName, maxBubbles = DEFAULT
             if (isMedia(part)) return [part];
             const plain = part.text.replace(DANGLING_VOICE_TAG, '');
             const chunks = splitLines ? plain.split('\n') : [plain];
-            return chunks.map(chunk => ({ text: unquote(chunk.trim()) })).filter(chunk => chunk.text);
+            return chunks.map(chunk => ({ text: unquote(stripNarrativeWrappers(chunk, charPrefix)) })).filter(chunk => chunk.text);
         });
-    const cleaned = parts.map(part => isMedia(part) ? part : { text: unquote(part.text.replace(ACTION, '').trim()) });
-    const bubbles = cleaned.some(part => part.text)
-        ? cleaned.filter(part => isMedia(part) || part.text)
-        : parts.map(part => isMedia(part) ? part : { text: part.text.replace(ACTION, '$1').trim() });
+    const cleaned = parts.map(part => isMedia(part) ? part : {
+        text: unquote(part.text.replace(PAREN_ACTION, '').replace(ACTION, '').replace(LIST_BULLET, '').trim()),
+    });
+    const validCleaned = cleaned.filter(part => isMedia(part) || (part.text && !isPunctuationBubble(part)));
+    const bubbles = validCleaned.length
+        ? validCleaned
+        : parts
+            .map(part => isMedia(part) ? part : { text: part.text.replace(ACTION, '$1').replace(LIST_BULLET, '').trim() })
+            .filter(part => isMedia(part) || (part.text && !isPunctuationBubble(part)));
     return limitBubbles(dropPunctuationAroundMedia(bubbles), maxBubbles, countMedia);
 }
 
