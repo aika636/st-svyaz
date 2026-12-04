@@ -20,9 +20,9 @@ const WARM_RX = /(?<![\p{L}\p{M}\p{N}_])(?:спасибо|благодар|лю�
 const HOSTILE_RX = /(?<![\p{L}\p{M}\p{N}_])(?:отстань|заткнись|ненавижу|уходи|пошёл|пошла|дурак|идиот|туп(?:ой|ая)|надоел|лжёшь|врёшь|обман|предал|исчезни|hate|shut up|liar|stupid|leave me)(?![\p{L}\p{M}\p{N}_])/iu;
 const WARM_EMOJI_RX = /[❤️❤♥💕💖💗🥰😘🤗🫂✨🌸]/u;
 
-function clamp(v, min = 0, max = 100) {
+function clamp(v, min = 0, max = 100, fallback = min) {
     const n = Number(v);
-    if (!Number.isFinite(n)) return min;
+    if (!Number.isFinite(n)) return fallback;
     return Math.min(max, Math.max(min, Math.round(n)));
 }
 
@@ -44,8 +44,8 @@ export function normalizeRelationship(raw, avatar = '') {
             id: String(e?.id || `${Date.now()}`),
             ts: Number(e?.ts) || Date.now(),
             label: String(e?.label || '').slice(0, 60),
-            deltaAff: clamp(e?.deltaAff, -25, 25),
-            deltaTrust: clamp(e?.deltaTrust, -25, 25),
+            deltaAff: clamp(e?.deltaAff, -25, 25, 0),
+            deltaTrust: clamp(e?.deltaTrust, -25, 25, 0),
         })).filter(e => e.label)
         : [];
     return {

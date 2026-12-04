@@ -3,31 +3,37 @@ import { emptyStory, createCheckpoint, genreMeta } from './story.js';
 
 export const SCENARIO_SCHEMA_VERSION = 1;
 
+const MAX_SCENARIO_BYTES = 256 * 1024;
+const DEFAULT_SCENARIO_GENRE = 'thriller';
 const NPC_COLORS = ['#7c3aed', '#0891b2', '#db2777', '#d97706', '#059669', '#dc2626'];
 const VALID_WILL = new Set(['eager', 'normal', 'reluctant', 'hostile']);
 
+function text(value) {
+    return typeof value === 'string' ? value.trim() : '';
+}
+
 function cleanStrList(v) {
-    if (Array.isArray(v)) return v.map(x => String(x || '').trim()).filter(Boolean);
+    if (Array.isArray(v)) return v.map(text).filter(Boolean);
     if (typeof v === 'string') return v.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
     return [];
 }
 
 function normalizeScenarioCharacter(raw, idx = 0) {
     const c = raw && typeof raw === 'object' ? raw : {};
-    const name = String(c.name || `Персонаж ${idx + 1}`).trim() || `Персонаж ${idx + 1}`;
-    const rawId = String(c.id || name).trim().toLowerCase().replace(/[^a-zа-яё0-9_]+/gi, '_');
-    const will = String(c.willingness || '').trim().toLowerCase();
+    const name = text(c.name) || `Персонаж ${idx + 1}`;
+    const rawId = (text(c.id) || name).toLowerCase().replace(/[^a-zа-яё0-9_]+/gi, '_');
+    const will = text(c.willingness).toLowerCase();
     return {
         id: rawId || `sc_npc_${idx + 1}`,
         name,
-        role: String(c.role || 'Контакт').trim(),
-        bio: String(c.bio || '').trim(),
-        secret: String(c.secret || '').trim(),
-        speechStyle: String(c.speechStyle || c.speech_style || '').trim(),
+        role: text(c.role) || 'Контакт',
+        bio: text(c.bio),
+        secret: text(c.secret),
+        speechStyle: text(c.speechStyle) || text(c.speech_style),
         willingness: VALID_WILL.has(will) ? will : 'normal',
-        status: String(c.status || 'в сети').trim(),
-        color: String(c.color || NPC_COLORS[idx % NPC_COLORS.length]),
-        knowsMainChat: Boolean(c.knowsMainChat),
+        status: text(c.status) || 'в сети',
+        color: text(c.color) || NPC_COLORS[idx % NPC_COLORS.length],
+        knowsMainChat: c.knowsMainChat === true,
         openingMessages: cleanStrList(c.openingMessages),
         openingChoices: cleanStrList(c.openingChoices).slice(0, 4),
     };
@@ -35,23 +41,24 @@ function normalizeScenarioCharacter(raw, idx = 0) {
 
 export function normalizeScenario(raw = {}) {
     const src = raw && typeof raw === 'object' ? raw : {};
-    const id = String(src.id || `sc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`).trim();
-    const genre = String(src.genre || 'duskwood').trim();
+    const id = text(src.id) || `sc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const requestedGenre = genreMeta(text(src.genre));
+    const genre = requestedGenre.id === 'normal' ? genreMeta(DEFAULT_SCENARIO_GENRE) : requestedGenre;
     const chars = Array.isArray(src.characters) ? src.characters.map(normalizeScenarioCharacter) : [];
     return {
         id,
         version: SCENARIO_SCHEMA_VERSION,
         builtin: Boolean(src.builtin),
-        title: String(src.title || 'Новая история').trim() || 'Новая история',
-        author: String(src.author || 'Слопи и друзья').trim(),
-        genre,
-        theme: String(src.theme || genreMeta(genre).theme || 'duskwood').trim(),
+        title: text(src.title) || 'Новая история',
+        author: typeof src.author === 'string' ? text(src.author) : 'Слопи и друзья',
+        genre: genre.id,
+        theme: text(src.theme) || genre.theme,
         lethalMode: src.lethalMode !== false,
-        summary: String(src.summary || '').trim(),
-        hook: String(src.hook || '').trim(),
-        objective: String(src.objective || '').trim(),
-        chapterTitle: String(src.chapterTitle || 'Завязка').trim(),
-        nextHint: String(src.nextHint || '').trim(),
+        summary: text(src.summary),
+        hook: text(src.hook),
+        objective: text(src.objective),
+        chapterTitle: typeof src.chapterTitle === 'string' ? text(src.chapterTitle) : 'Завязка',
+        nextHint: text(src.nextHint),
         tasks: cleanStrList(src.tasks),
         clues: cleanStrList(src.clues),
         twists: cleanStrList(src.twists),
@@ -67,7 +74,7 @@ export function createEmptyScenario() {
         builtin: false,
         title: '',
         author: 'Мы с подругой',
-        genre: 'duskwood',
+        genre: DEFAULT_SCENARIO_GENRE,
         theme: 'duskwood',
         lethalMode: true,
         summary: '',
@@ -102,7 +109,7 @@ export const BUILTIN_SCENARIOS = Object.freeze([
         builtin: true,
         title: 'Последний рейс 404',
         author: 'Встроенная история · Триллер',
-        genre: 'duskwood',
+        genre: DEFAULT_SCENARIO_GENRE,
         theme: 'duskwood',
         lethalMode: true,
         summary: 'Ночной попутчик пропадает на 47-м километре трассы. В его вещах остаётся флешка с номером диспетчера и аудиозаписью из леса.',
@@ -317,14 +324,29 @@ export function exportScenarioJson(scenario) {
 }
 
 export function importScenarioJson(rawText) {
-    let parsed;
+    let json;
     try {
-        parsed = typeof rawText === 'string' ? JSON.parse(rawText) : rawText;
+        json = typeof rawText === 'string' ? rawText : JSON.stringify(rawText);
     } catch {
         throw new Error('Некорректный JSON файла истории.');
     }
-    if (!parsed || typeof parsed !== 'object' || !String(parsed.title || '').trim()) {
+    if (json && (json.length > MAX_SCENARIO_BYTES || new TextEncoder().encode(json).length > MAX_SCENARIO_BYTES)) {
+        throw new Error(`Размер файла истории превышает ${MAX_SCENARIO_BYTES / 1024} КиБ.`);
+    }
+    let parsed;
+    try {
+        parsed = JSON.parse(json);
+    } catch {
+        throw new Error('Некорректный JSON файла истории.');
+    }
+    if (!text(parsed?.title)) {
         throw new Error('В истории должно быть хотя бы название ("title").');
+    }
+    if (parsed.version != null && parsed.version !== SCENARIO_SCHEMA_VERSION) {
+        throw new Error('Версия формата файла истории не поддерживается.');
+    }
+    if (!Array.isArray(parsed.characters) || !parsed.characters.length || parsed.characters.some(c => !text(c?.name))) {
+        throw new Error('В истории должен быть хотя бы один персонаж, и у каждого должно быть имя.');
     }
     const sc = normalizeScenario({
         ...parsed,
@@ -332,8 +354,8 @@ export function importScenarioJson(rawText) {
         id: `sc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
         updatedAt: Date.now(),
     });
-    if (!sc.characters.length) {
-        throw new Error('В истории должен быть хотя бы один персонаж.');
+    if (new Set(sc.characters.map(character => character.id)).size !== sc.characters.length) {
+        throw new Error('У персонажей истории должны быть разные идентификаторы.');
     }
     return sc;
 }

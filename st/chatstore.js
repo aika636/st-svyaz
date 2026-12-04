@@ -71,9 +71,20 @@ async function post(url, body, onUncertain) {
     }
 }
 
-async function listFiles(avatar) {
+class ChatListError extends Error {
+    constructor(mayBeMissingDirectory) {
+        super('Не удалось получить список переписок SillyTavern.');
+        this.mayBeMissingDirectory = mayBeMissingDirectory;
+    }
+}
+
+async function listFiles(avatar, { allowMissing = false } = {}) {
     const chats = await post('/api/characters/chats', { avatar_url: avatar, simple: true });
-    if (!Array.isArray(chats)) throw new Error('Не удалось получить список переписок SillyTavern.');
+    if (!Array.isArray(chats)) {
+        // ST 1.19 возвращает этот ответ и для отсутствующей папки, и при сбое чтения.
+        if (allowMissing && chats?.error === true) return [];
+        throw new ChatListError(chats?.error === true);
+    }
     return chats.map(chat => chat?.file_id).filter(isSvyazFileName).sort();
 }
 
@@ -224,7 +235,7 @@ function conversationFor(avatar, file, chat) {
         unsaved = unsaved.filter(entry => !savedIds.has(messageId(entry.message)));
     }
 
-    async function refresh({ chooseName = false, findExisting = false } = {}) {
+    async function refresh({ chooseName = false, findExisting = false, allowMissing = true } = {}) {
         if (hasFile) {
             const fresh = await readFile(avatar, file);
             if (!hasSvyazMark(fresh.header)) return false;
@@ -232,7 +243,7 @@ function conversationFor(avatar, file, chat) {
             return true;
         }
         if (!unsaved.length && !findExisting) return true;
-        const listed = new Set(await listFiles(avatar));
+        const listed = new Set(await listFiles(avatar, { allowMissing }));
         for (const candidate of listed) {
             const fresh = await readFile(avatar, candidate);
             if (hasSvyazMark(fresh.header)) {
@@ -294,10 +305,10 @@ function conversationFor(avatar, file, chat) {
         });
     }
 
-    function withFreshFile(task, { create = false } = {}) {
+    function withFreshFile(task, { create = false, allowMissing = true } = {}) {
         return enqueue(() => withWriteLock(avatar, async () => {
             checkActiveFile();
-            if (!await refresh({ findExisting: true, chooseName: create }) || (!hasFile && !create)) return false;
+            if (!await refresh({ findExisting: true, chooseName: create, allowMissing }) || (!hasFile && !create)) return false;
             checkActiveFile();
             return task();
         }));
@@ -331,7 +342,7 @@ function conversationFor(avatar, file, chat) {
         });
     }
 
-    async function reserveProactive(expected, authorize, { allowEmpty = false } = {}) {
+    async function reserveProactive(expected, authorize, { allowEmpty = false, background = true } = {}) {
         let attempt;
         try {
             const wrote = await withFreshFile(() => writeFile(() => {
@@ -344,12 +355,13 @@ function conversationFor(avatar, file, chat) {
                 if (!proactive) return;
                 attempt = proactive.attempt;
                 return { header: svyazHeader({ proactive }) };
-            }, { requireIdle: true }), { create: allowEmpty });
+            }, { requireIdle: true }), { create: allowEmpty, allowMissing: !background });
             return wrote ? attempt : null;
         } catch (error) {
             if (attempt) {
                 await releaseProactive(attempt.id).catch(() => warn('не удалось отменить резерв проактивного запроса'));
             }
+            if (background && error instanceof ChatListError) return null;
             throw error;
         }
     }
@@ -747,9 +759,9 @@ function conversationFor(avatar, file, chat) {
             reserveProactive,
             releaseProactive,
             appendProactive,
-            refresh() {
+            refresh(options) {
                 requireOpen();
-                return conversation.refresh();
+                return conversation.refresh(options);
             },
             async append(messageOrPrepare, options) {
                 requireOpen();
@@ -847,8 +859,8 @@ function conversationFor(avatar, file, chat) {
 
     const conversation = {
         acquire,
-        refresh() {
-            return enqueue(refresh);
+        refresh(options) {
+            return enqueue(() => refresh(options));
         },
     };
     return conversation;
@@ -859,7 +871,7 @@ async function loadConversation(character) {
     const avatar = character.avatar;
     const draft = draftsByAvatar.get(avatar);
     if (draft) {
-        if (await draft.refresh()) return draft;
+        if (await draft.refresh({ allowMissing: false })) return draft;
         if (draftsByAvatar.get(avatar) === draft) draftsByAvatar.delete(avatar);
     }
     for (const file of await listFiles(avatar)) {
@@ -884,12 +896,18 @@ function draftConversation(character) {
     return conversationFor(character.avatar, file, { header, messages: [], hasFile: false });
 }
 
-export async function openConversation(character, { existingOnly = false } = {}) {
+export async function openConversation(character, { existingOnly = false, background = false } = {}) {
     const avatar = character.avatar;
     const opening = openingByAvatar.get(avatar) ?? loadConversation(character);
     openingByAvatar.set(avatar, opening);
     try {
-        const conversation = await opening ?? (existingOnly ? null : draftsByAvatar.get(avatar) ?? draftConversation(character));
+        let conversation;
+        try {
+            conversation = await opening;
+        } catch (error) {
+            if (background || !(error instanceof ChatListError) || !error.mayBeMissingDirectory) throw error;
+        }
+        conversation ??= existingOnly ? null : draftsByAvatar.get(avatar) ?? draftConversation(character);
         if (!conversation) return null;
         return conversation.acquire();
     } finally {

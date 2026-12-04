@@ -224,7 +224,7 @@ async function requestProactive(conv, history, plan, { plannedSettings, manual =
         }
 
         async function checkConversation() {
-            if (!await conv.refresh()) return 'deferred';
+            if (!await conv.refresh({ allowMissing: manual })) return 'deferred';
             const [opened, sending] = await Promise.all([fileIsOpenInTavern(conv), isSendingOutgoing(avatar)]);
             if (opened) return 'open';
             const state = conv.proactiveState();
@@ -269,7 +269,7 @@ async function requestProactive(conv, history, plan, { plannedSettings, manual =
                 if (!datesFor(state, now).length) return;
                 return { now, day: dayKey(historical ? plan.at : now), limit: settings.proactivePerDay,
                     opportunity: state.opportunity, manual };
-            });
+            }, { background: !manual });
             if (!attempt || !await revalidateSettings()) return 'deferred';
             const saved = await generateProactive(conv, character, {
                 reason: plan.reason, at: historical ? plan.at : today,
@@ -309,7 +309,7 @@ async function loadProactiveHistory(conv) {
 
 async function visit(character, settings) {
     const { avatar } = character;
-    const conv = await openConversation(character, { existingOnly: true });
+    const conv = await openConversation(character, { existingOnly: true, background: true });
     if (!conv) {
         missedRanges.delete(avatar);
         return;
@@ -365,7 +365,7 @@ async function showFromAnotherTab({ data }) {
     if (!Array.isArray(ids) || !validAvatar(avatar) || !isAvatarVisible(avatar) || !getSettings().enabled) return;
     const character = getCtx().characters?.find(entry => entry?.avatar === avatar);
     if (!character) return;
-    const conv = await openConversation(character, { existingOnly: true });
+    const conv = await openConversation(character, { existingOnly: true, background: true });
     if (!conv) return;
     try {
         const wanted = new Set(ids);

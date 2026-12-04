@@ -24,7 +24,8 @@ import { touchRecentDialog, markDialogRead, removeRecentDialog } from './ui/rece
 import { playUiSound } from './ui/sounds.js';
 import { showStoryNotification } from './ui/notify-banner.js';
 import { openCallOverlay } from './ui/call.js';
-import { decideCallPickup, speakCallLine, requestCallTurn } from './st/call-engine.js';
+import { decideCallPickup } from './core/call.js';
+import { speakCallLine, requestCallTurn } from './st/call-engine.js';
 import {
     getStory, updateStory, sendNpcMessage, triggerStoryNpcEvent,
     deleteStoryNpcMessage, clearStoryNpcMessages, removeStoryNpc,
@@ -758,6 +759,13 @@ async function startPhoneCall({ ch, npc = null, direction = 'outgoing', openingL
     if (!ch?.avatar) return;
     if (activeCallOverlay?.isOpen()) return;
 
+    const storySnap = getStory(ch.avatar, ch.name);
+    if (storySnap.playerDead) return;
+    if (npc) {
+        npc = storySnap.npcs.find(contact => contact.id === npc.id);
+        if (!npc || (direction === 'incoming' && (npc.state === 'dead' || npc.state === 'blocked'))) return;
+    }
+
     const hub = getOpenHub();
     const container = hub?.isOpen() ? hub.el : document.body;
     const settings = getSettings();
@@ -769,7 +777,6 @@ async function startPhoneCall({ ch, npc = null, direction = 'outgoing', openingL
     let currentSpeech = null;
     let endedHandled = false;
 
-    const storySnap = getStory(ch.avatar, ch.name);
     const mainViewsSnap = visibleConversation?.avatar === ch.avatar
         ? visibleConversation.conversation.views()
         : [];

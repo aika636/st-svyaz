@@ -2,7 +2,7 @@
 import {
     emptyStory, normalizeStory, buildCharacterDigest,
     buildStoryStartPrompt, buildNpcReplyPrompt, buildStoryEventPrompt,
-    parseStoryPacket, applyStoryPacket, appendUserNpcMessage, genreMeta,
+    parseStoryPacket, applyStoryPacket, appendUserNpcMessage, npcMessageBlockReason, genreMeta,
     deleteNpcMessage, clearNpcMessages, removeNpc,
     createCheckpoint, restoreCheckpoint, toggleTask, canStartStoryEvent,
 } from '../core/story.js';
@@ -192,11 +192,9 @@ export async function sendNpcMessage(character, npcId, text, { forward = null, v
     if (!clean && !forward?.text && !voice) return null;
 
     const initialStory = getStory(avatar, character.name);
-    if (initialStory.playerDead) throw new Error('Ваш персонаж погиб. Начните с последнего чекпоинта или заново.');
     const initialNpc = initialStory.npcs.find(n => n.id === npcId);
-    if (!initialNpc) throw new Error('Контакт не найден в сюжете.');
-    if (initialNpc.state === 'blocked') throw new Error(initialNpc.stateReason || `${initialNpc.name} заблокировал(а) вас.`);
-    if (initialNpc.state === 'dead') throw new Error(initialNpc.stateReason || `${initialNpc.name} больше не выйдет на связь.`);
+    const blockedReason = npcMessageBlockReason(initialStory, initialNpc);
+    if (blockedReason) throw new Error(blockedReason);
 
     const ctx = getCtx();
     const userName = String(ctx?.name1 || 'Игрок').trim() || 'Игрок';
@@ -215,11 +213,12 @@ export async function sendNpcMessage(character, npcId, text, { forward = null, v
         const curStory = getStory(avatar, character.name);
         const prevChapter = curStory.chapter;
         const npc = curStory.npcs.find(n => n.id === npcId);
-        if (!npc) return null;
+        if (npcMessageBlockReason(curStory, npc)) return null;
 
         const prompt = buildNpcReplyPrompt(curStory, npc, digest, clean, forward);
+        const packetOptions = { allowMainChatGrant: false };
         let raw = await callStoryModel(prompt, character, digest.userName);
-        let packet = parseStoryPacket(raw, npc.name);
+        let packet = parseStoryPacket(raw, npc.name, packetOptions);
         if (!packet.messages.length && !packet.noReply && !packet.playerDead) {
             warn('ответ НПС попытка 1 не разобран, повторяю…', String(raw || '').slice(0, 300));
             const retryPrompt = appendStrictJsonHint(
@@ -227,7 +226,7 @@ export async function sendNpcMessage(character, npcId, text, { forward = null, v
                 'ВАЖНО: верни ТОЛЬКО валидный JSON с полями new_clues, messages (или no_reply=true), choices без лишнего текста.',
             );
             raw = await callStoryModel(retryPrompt, character, digest.userName, 3200);
-            packet = parseStoryPacket(raw, npc.name);
+            packet = parseStoryPacket(raw, npc.name, packetOptions);
         }
         if (!packet.messages.length && !packet.noReply && !packet.playerDead) {
             warn('сырой ответ НПС не разобран:', String(raw || '').slice(0, 600));
@@ -235,7 +234,10 @@ export async function sendNpcMessage(character, npcId, text, { forward = null, v
         }
         packet.npc.id = npc.id;
         packet.npc.name = npc.name;
-        const result = applyStoryPacket(getStory(avatar, character.name), packet, {
+        const currentStory = getStory(avatar, character.name);
+        const currentNpc = currentStory.npcs.find(contact => contact.id === npcId);
+        if (npcMessageBlockReason(currentStory, currentNpc)) return null;
+        const result = applyStoryPacket(currentStory, packet, {
             markUnread: false,
             activeNpcId: npcId,
         });
@@ -281,7 +283,7 @@ async function callAutomaticStoryModel(prompt, character, userName, conv, { reas
             }, { allowEmpty: true });
             if (!attempt) return false;
             const [refreshed, opened] = await Promise.all([
-                conv.refresh(), fileIsOpenInTavern(conv), refreshProactiveSettings(),
+                conv.refresh({ allowMissing: false }), fileIsOpenInTavern(conv), refreshProactiveSettings(),
             ]);
             if (!refreshed || opened) return false;
             const fresh = conv.proactiveState({ allowEmpty: true });
@@ -326,7 +328,7 @@ export async function triggerStoryNpcEvent(character, { reason = 'mid_chat', act
     try {
         return await withReplyLock(avatar, async () => {
             if (manual) return runEvent();
-            const conv = await openConversation(character);
+            const conv = await openConversation(character, { background: true });
             try {
                 return await runEvent(conv);
             } finally {
@@ -381,7 +383,9 @@ export async function triggerStoryNpcEvent(character, { reason = 'mid_chat', act
             warn('событие НПС вернуло пустые сообщения — пропускаю шаг.');
             return null;
         }
-        const checkpointed = createCheckpoint(getStory(avatar, character.name), `Глава ${prevChapter} · Перед поворотом`);
+        const currentStory = getStory(avatar, character.name);
+        if (currentStory.playerDead) return null;
+        const checkpointed = createCheckpoint(currentStory, `Глава ${prevChapter} · Перед поворотом`);
         const result = applyStoryPacket(checkpointed, packet, {
             markUnread: true,
             activeNpcId,
@@ -444,7 +448,7 @@ export function applyCallOutcomeToStory(avatar, npcId, packet, charName = '') {
     if (!avatar || !packet) return null;
     return updateStory(avatar, st => {
         const next = normalizeStory(st, avatar, charName);
-        if (next.mode !== 'story') return next;
+        if (next.mode !== 'story' || next.playerDead) return next;
         if (packet.hint) {
             next.nextHint = packet.hint;
             if (!next.clues.some(c => c.text.toLowerCase() === packet.hint.toLowerCase())) {

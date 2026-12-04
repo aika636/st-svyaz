@@ -3,6 +3,7 @@
 import { countProactive } from './proactive.js';
 
 const MINUTE_MS = 60_000;
+const MAX_MODEL_PACKET_LENGTH = 65_536;
 
 export const STORY_GENRES = Object.freeze([
     {
@@ -118,7 +119,7 @@ export const STORY_IDEAS = Object.freeze({
 });
 
 export function genreMeta(id) {
-    return STORY_GENRES.find(g => g.id === id) || STORY_GENRES[0];
+    return STORY_GENRES.find(g => g.id === (id === 'duskwood' ? 'thriller' : id)) || STORY_GENRES[0];
 }
 
 export function emptyStory(avatar = '', charName = '') {
@@ -158,6 +159,32 @@ const VALID_NPC_STATES = new Set(['active', 'restricted', 'blocked', 'dead']);
 const VALID_WILLINGNESS = new Set(['eager', 'normal', 'reluctant', 'hostile']);
 const MAX_CHECKPOINTS = 5;
 
+function isRecord(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function readText(value) {
+    return typeof value === 'string' ? value.trim() : '';
+}
+
+function readTextList(value) {
+    return Array.isArray(value) ? value.map(readText).filter(Boolean) : [];
+}
+
+function readNumber(value, fallback) {
+    if (typeof value !== 'number' && !readText(value)) return fallback;
+    const number = Number(value);
+    return Number.isFinite(number) ? number : fallback;
+}
+
+function storyFields(raw, base) {
+    const result = { ...base };
+    for (const key of Object.keys(base)) {
+        if (Object.hasOwn(raw, key)) result[key] = raw[key];
+    }
+    return result;
+}
+
 export function canStartStoryEvent(story, { reason, now, hidden, history, limit = Infinity, retry = false }) {
     if (story.mode !== 'story' || story.playerDead) return false;
     if (reason === 'manual') return true;
@@ -181,155 +208,165 @@ export function canStartStoryEvent(story, { reason, now, hidden, history, limit 
 
 export function normalizeStory(raw, avatar = '', charName = '') {
     const base = emptyStory(avatar, charName);
-    if (!raw || typeof raw !== 'object') return base;
-    const out = { ...base, ...raw };
+    if (!isRecord(raw)) return base;
+    const out = storyFields(raw, base);
+    out.avatar = base.avatar || readText(out.avatar);
+    out.charName = base.charName || readText(out.charName);
     out.mode = out.mode === 'story' ? 'story' : 'normal';
-    out.genre = STORY_GENRES.some(g => g.id === out.genre) ? out.genre : 'horror';
-    out.scenarioId = String(out.scenarioId || '').trim();
-    out.title = String(out.title || '').trim();
-    out.hook = String(out.hook || '').trim();
-    out.objective = String(out.objective || '').trim();
-    out.chapterTitle = String(out.chapterTitle || '').trim();
-    out.nextHint = String(out.nextHint || '').trim();
+    const genre = genreMeta(out.genre);
+    out.genre = genre.id === 'normal' && out.genre !== 'normal' ? base.genre : genre.id;
+    for (const key of ['scenarioId', 'title', 'hook', 'objective', 'chapterTitle', 'nextHint', 'deathTitle', 'deathReason', 'gmNotes']) {
+        out[key] = readText(out[key]);
+    }
     out.lethalMode = out.lethalMode !== false;
-    out.playerDead = Boolean(out.playerDead);
-    out.deathTitle = String(out.deathTitle || '').trim();
-    out.deathReason = String(out.deathReason || '').trim();
-    out.gmNotes = String(out.gmNotes || '').trim();
-    out.chapter = Math.max(1, Math.min(999, Number(out.chapter) || 1));
-    out.tension = Math.max(0, Math.min(100, Number(out.tension) || 25));
+    out.playerDead = out.playerDead === true;
+    out.chapter = Math.max(1, Math.min(999, Math.trunc(readNumber(out.chapter, base.chapter))));
+    out.tension = Math.max(0, Math.min(100, readNumber(out.tension, base.tension)));
     out.autoNpcEvents = out.autoNpcEvents !== false;
-    out.autoNpcSilenceMin = Math.max(1, Math.min(180, Number(out.autoNpcSilenceMin) || 5));
+    out.autoNpcSilenceMin = Math.max(1, Math.min(180, readNumber(out.autoNpcSilenceMin, base.autoNpcSilenceMin)));
     out.tasks = Array.isArray(out.tasks)
-        ? out.tasks.map((t, i) => (typeof t === 'string'
-            ? (t.trim() ? { id: `task_${i}`, text: t.trim(), done: false } : null)
-            : (t?.text ? { id: String(t.id || `task_${i}`), text: String(t.text).trim(), done: Boolean(t.done) } : null)))
-            .filter(Boolean)
+        ? out.tasks.map((task, index) => ({
+            id: readText(task?.id) || `task_${index}`,
+            text: readText(typeof task === 'string' ? task : task?.text),
+            done: task?.done === true,
+        })).filter(task => task.text)
         : [];
-    out.twists = Array.isArray(out.twists) ? out.twists.map(t => String(t || '').trim()).filter(Boolean) : [];
-    out.endings = Array.isArray(out.endings) ? out.endings.map(e => String(e || '').trim()).filter(Boolean) : [];
+    out.twists = readTextList(out.twists);
+    out.endings = readTextList(out.endings);
     out.clues = Array.isArray(out.clues)
-        ? out.clues.map((c, i) => (typeof c === 'string'
-            ? { id: `clue_${i}`, text: c.trim() }
-            : (c?.text ? { id: String(c.id || `clue_${i}`), text: String(c.text).trim() } : null)))
-            .filter(Boolean)
+        ? out.clues.map((clue, index) => ({
+            id: readText(clue?.id) || `clue_${index}`,
+            text: readText(typeof clue === 'string' ? clue : clue?.text),
+        })).filter(clue => clue.text)
         : [];
     out.npcs = Array.isArray(out.npcs)
         ? out.npcs.map((n, i) => normalizeNpc(n, i)).filter(Boolean)
         : [];
     out.checkpoints = Array.isArray(out.checkpoints)
-        ? out.checkpoints.filter(cp => cp && typeof cp === 'object' && cp.snapshot && typeof cp.snapshot === 'object')
+        ? out.checkpoints.filter(cp => isRecord(cp) && isRecord(cp.snapshot))
             .slice(0, MAX_CHECKPOINTS)
             .map((cp, i) => ({
-                id: String(cp.id || `cp_${i}`),
-                label: String(cp.label || `Глава ${Number(cp.chapter) || 1}`).trim(),
-                chapter: Math.max(1, Number(cp.chapter) || 1),
-                ts: Number(cp.ts || cp.createdAt) || Date.now(),
-                snapshot: { ...cp.snapshot, checkpoints: [] },
+                id: readText(cp.id) || `cp_${i}`,
+                label: readText(cp.label) || `Глава ${readNumber(cp.chapter, 1)}`,
+                chapter: Math.max(1, readNumber(cp.chapter, 1)),
+                ts: readNumber(cp.ts ?? cp.createdAt, Date.now()),
+                snapshot: { ...storyFields(cp.snapshot, base), checkpoints: [] },
             }))
         : [];
-    out.mainTurnCounter = Math.max(0, Number(out.mainTurnCounter) || 0);
+    out.mainTurnCounter = Math.max(0, Math.trunc(readNumber(out.mainTurnCounter, 0)));
+    out.updatedAt = Math.max(0, readNumber(out.updatedAt, 0));
     return out;
 }
 
 function isCorruptRawJsonText(text) {
-    const s = String(text || '');
+    const s = readText(text);
     return /"(?:title|hook|gm_notes|new_clues)"\s*:/.test(s) || (/^\s*\{/.test(s) && /"(?:npc|messages|choices)"\s*:/.test(s));
 }
 
 function normalizeNpc(n, idx = 0) {
-    if (!n || typeof n !== 'object') return null;
-    const name = String(n.name || '').trim();
+    if (!isRecord(n)) return null;
+    const name = readText(n.name);
     if (!name) return null;
-    const id = String(n.id || `npc_${idx}_${name.toLowerCase().replace(/[^a-zа-яё0-9]+/gi, '_')}`);
+    const id = readText(n.id) || `npc_${idx}_${name.toLowerCase().replace(/[^a-zа-яё0-9]+/gi, '_')}`;
     const state = VALID_NPC_STATES.has(n.state) ? n.state : 'active';
-    const rawWill = String(n.willingness || '').trim().toLowerCase();
+    const rawWill = readText(n.willingness).toLowerCase();
     return {
         id,
         name,
-        role: String(n.role || 'Контакт').trim(),
-        bio: String(n.bio || '').trim(),
-        secret: String(n.secret || '').trim(),
-        speechStyle: String(n.speechStyle || n.speech_style || '').trim(),
+        role: readText(n.role) || 'Контакт',
+        bio: readText(n.bio),
+        secret: readText(n.secret),
+        speechStyle: readText(n.speechStyle) || readText(n.speech_style),
         willingness: VALID_WILLINGNESS.has(rawWill) ? rawWill : 'normal',
-        lastIgnored: Boolean(n.lastIgnored),
-        ignoredReason: String(n.ignoredReason || '').trim(),
-        knowsMainChat: Boolean(n.knowsMainChat),
+        lastIgnored: n.lastIgnored === true,
+        ignoredReason: readText(n.ignoredReason),
+        knowsMainChat: n.knowsMainChat === true,
         state,
-        stateReason: String(n.stateReason || '').trim(),
-        color: String(n.color || NPC_COLORS[idx % NPC_COLORS.length]),
-        status: state === 'dead' ? 'нет сигнала' : (state === 'blocked' ? 'в чёрном списке' : String(n.status || 'в сети').trim()),
-        unread: Math.max(0, Number(n.unread) || 0),
-        choices: Array.isArray(n.choices) ? n.choices.map(c => String(c || '').trim()).filter(Boolean).slice(0, 4) : [],
+        stateReason: readText(n.stateReason),
+        color: readText(n.color) || NPC_COLORS[idx % NPC_COLORS.length],
+        status: state === 'dead' ? 'нет сигнала' : (state === 'blocked' ? 'в чёрном списке' : readText(n.status) || 'в сети'),
+        unread: Math.max(0, readNumber(n.unread, 0)),
+        choices: readTextList(n.choices).slice(0, 4),
         messages: Array.isArray(n.messages)
             ? n.messages.map((m, mi) => {
-                if (!m || (!m.text && !m.forward?.text) || isCorruptRawJsonText(m.text)) return null;
+                const text = readText(m?.text);
+                const forwarded = readText(m?.forward?.text);
+                if ((!text && !forwarded) || isCorruptRawJsonText(text)) return null;
                 return {
-                    id: String(m.id || `nm_${mi}_${Date.now()}`),
-                    isUser: Boolean(m.isUser),
-                    name: String(m.name || (m.isUser ? 'Вы' : name)),
-                    text: String(m.text || '').trim(),
-                    ...(m.forward?.text && {
+                    id: readText(m.id) || `nm_${mi}_${Date.now()}`,
+                    isUser: m.isUser === true,
+                    name: readText(m.name) || (m.isUser ? 'Вы' : name),
+                    text,
+                    ...(forwarded && {
                         forward: {
-                            from: String(m.forward.from || 'Контакт'),
-                            ...(m.forward.role && { role: String(m.forward.role) }),
-                            text: String(m.forward.text),
+                            from: readText(m.forward.from) || 'Контакт',
+                            ...(readText(m.forward.role) && { role: readText(m.forward.role) }),
+                            text: m.forward.text,
                         },
                     }),
                     ...(m.voice && {
                         voice: {
-                            state: String(m.voice.state || 'done'),
+                            state: readText(m.voice.state) || 'done',
                             url: typeof m.voice.url === 'string' && !m.voice.url.startsWith('blob:') ? m.voice.url : '',
-                            ext: String(m.voice.ext || 'webm'),
+                            ext: readText(m.voice.ext) || 'webm',
                         },
                     }),
-                    ts: Number(m.ts) || Date.now(),
+                    ts: readNumber(m.ts, Date.now()),
                 };
             }).filter(Boolean)
             : [],
     };
 }
 
-function escapeNewlinesInStrings(jsonStr) {
+function repairJson(jsonStr) {
     let out = '';
-    let inStr = false;
-    let esc = false;
+    let inString = false;
+    let escaped = false;
+    const closingAfterComma = /\s*[}\]]/y;
     for (let i = 0; i < jsonStr.length; i += 1) {
         const ch = jsonStr[i];
-        if (inStr) {
-            if (esc) { out += ch; esc = false; continue; }
-            if (ch === '\\') { out += ch; esc = true; continue; }
-            if (ch === '"') { out += ch; inStr = false; continue; }
-            if (ch === '\n') { out += '\\n'; continue; }
+        if (escaped) {
+            escaped = false;
+        } else if (ch === '"') {
+            inString = !inString;
+        } else if (inString) {
+            escaped = ch === '\\';
             if (ch === '\r') continue;
-            out += ch;
-        } else {
-            if (ch === '"') inStr = true;
-            out += ch;
+            if (ch === '\n') {
+                out += '\\n';
+                continue;
+            }
+        } else if (ch === ',') {
+            closingAfterComma.lastIndex = i + 1;
+            if (closingAfterComma.test(jsonStr)) continue;
         }
+        out += ch;
     }
     return out;
 }
 
 export function extractJson(raw) {
-    let text = String(raw || '').trim();
-    if (!text) return null;
-    text = text.replace(/<(?:think|thought|reasoning)\b[^>]*>[\s\S]*?<\/\s*(?:think|thought|reasoning)\s*>/gi, '').trim();
-    const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i) || text.match(/```(?:json)?\s*([\s\S]*)$/i);
-    if (fence) text = fence[1].trim();
+    if (typeof raw !== 'string' || raw.length > MAX_MODEL_PACKET_LENGTH) return null;
     const tryParse = s => {
-        const cleaned = escapeNewlinesInStrings(s).replace(/,\s*([}\]])/g, '$1');
-        try { return JSON.parse(cleaned); } catch { return null; }
+        try { return JSON.parse(s); } catch { return null; }
     };
-    const direct = tryParse(text);
-    if (direct && typeof direct === 'object') return direct;
-    const start = text.indexOf('{');
-    if (start < 0) return null;
+    const direct = tryParse(raw);
+    if (isRecord(direct)) return direct;
+    if (Array.isArray(direct)) return null;
+    const text = stripLeadingThoughts(raw);
+    let start = -1;
     let depth = 0;
     let inStr = false;
     let esc = false;
-    for (let i = start; i < text.length; i++) {
+    for (let i = 0; i < text.length; i++) {
         const ch = text[i];
+        if (!depth) {
+            if (ch === '{') {
+                start = i;
+                depth = 1;
+            }
+            continue;
+        }
         if (inStr) {
             if (esc) esc = false;
             else if (ch === '\\') esc = true;
@@ -342,13 +379,22 @@ export function extractJson(raw) {
             depth--;
             if (depth === 0) {
                 const candidate = text.slice(start, i + 1);
-                const parsed = tryParse(candidate);
-                if (parsed && typeof parsed === 'object') return parsed;
-                break;
+                const parsed = tryParse(candidate) ?? tryParse(repairJson(candidate));
+                if (isRecord(parsed)) return parsed;
             }
         }
     }
     return null;
+}
+
+function stripLeadingThoughts(text) {
+    return text.trimStart().replace(
+        /^(?:<(?:think|thought|reasoning)\b[^>]*>[\s\S]*?<\/\s*(?:think|thought|reasoning)\s*>\s*)+/i, '',
+    );
+}
+
+function looksLikeJson(text) {
+    return /^(?:\s*```\s*json\b|\s*(?:```\s*)?[\[{])/i.test(text) || isCorruptRawJsonText(text);
 }
 
 function unescapeJsonFragment(str) {
@@ -360,12 +406,13 @@ function unescapeJsonFragment(str) {
 }
 
 function salvageArrayField(raw, fieldName) {
-    const m = raw.match(new RegExp(`"${fieldName}"\\s*:\\s*\\[([\\s\\S]*?)(?:\\]|$)`, 'i'));
-    if (!m) return [];
+    const opening = new RegExp(`"${fieldName}"\\s*:\\s*\\[`, 'i').exec(raw);
+    if (!opening) return [];
+    const stringItem = /\s*"((?:[^"\\]|\\.)*)"\s*,?/y;
+    stringItem.lastIndex = opening.index + opening[0].length;
     const items = [];
-    const strRe = /"((?:[^"\\]|\\.)*)"/g;
     let hit;
-    while ((hit = strRe.exec(m[1])) !== null) {
+    while ((hit = stringItem.exec(raw)) !== null) {
         const val = unescapeJsonFragment(hit[1]);
         if (val) items.push(val);
     }
@@ -415,7 +462,7 @@ function salvageStoryFields(raw) {
             secret: strField('secret'),
             speech_style: strField('speech_style'),
             willingness: strField('willingness'),
-            status: strField('status') || 'в сети',
+            status: strField('status'),
         },
         messages,
         choices: salvageArrayField(text, 'choices'),
@@ -679,107 +726,78 @@ export function buildStoryEventPrompt(story, digest, reason = 'mid_chat') {
     ];
 }
 
-export function parseStoryPacket(raw, fallbackNpcName = 'Контакт') {
-    const json = extractJson(raw) || salvageStoryFields(raw);
-    if (!json) {
-        const stripped = String(raw || '')
-            .replace(/<(?:think|thought|reasoning|ooc)\b[^>]*>[\s\S]*?<\/\s*(?:think|thought|reasoning|ooc)\s*>/gi, '')
-            .replace(/<(?:think|thought|reasoning)\b[^>]*>[\s\S]*$/gi, '')
-            .trim();
-        // Никогда не пропускаем обломки JSON ("title", "hook", фигурные/квадратные скобки) в экранные пузыри чата
-        const fallbackMsgs = isCorruptRawJsonText(stripped) || stripped.startsWith('{') || stripped.startsWith('[')
-            ? []
-            : stripped.split(/\n{2,}/).map(chunk => cleanNpcMessage(chunk, fallbackNpcName)).filter(Boolean);
-        return {
-            title: '',
-            hook: '',
-            objective: '',
-            chapter: null,
-            chapterTitle: '',
-            tension: null,
-            nextHint: '',
-            tasks: [],
-            completedTasks: [],
-            newTasks: [],
-            gmNotes: '',
-            newClues: [],
-            npcState: '',
-            npcStateReason: '',
-            noReply: false,
-            ignoredReason: '',
-            playerDead: false,
-            deathTitle: '',
-            deathReason: '',
-            triggerCall: false,
-            callOpening: '',
-            npc: { id: 'npc_main', name: fallbackNpcName, role: 'Контакт', bio: '', secret: '', speechStyle: '', willingness: 'normal', status: 'в сети', knowsMainChat: false },
-            secondaryNpc: null,
-            messages: fallbackMsgs,
-            choices: [],
-        };
+export function parseStoryPacket(raw, fallbackNpcName = 'Контакт', { allowMainChatGrant = true } = {}) {
+    const text = typeof raw === 'string' && raw.length <= MAX_MODEL_PACKET_LENGTH ? raw : '';
+    const recovered = stripLeadingThoughts(text);
+    const json = extractJson(text) || salvageStoryFields(recovered);
+    const npcRaw = isRecord(json?.npc) ? json.npc : {};
+    const npcName = readText(npcRaw.name) || readText(json?.npc_name) || fallbackNpcName;
+    const rawId = (readText(npcRaw.id) || npcName).toLowerCase().replace(/[^a-zа-яё0-9_]+/gi, '_');
+    let messages = [];
+    if (!json && !looksLikeJson(recovered)) {
+        messages = recovered.split(/\n{2,}/);
+    } else if (Array.isArray(json?.messages)) {
+        messages = json.messages.map(message => typeof message === 'string' ? message : readText(message?.text));
+    } else if (readText(json?.message)) {
+        messages = [json.message];
     }
-    const npcRaw = json.npc && typeof json.npc === 'object' ? json.npc : {};
-    const npcName = String(npcRaw.name || json.npc_name || fallbackNpcName).trim() || fallbackNpcName;
-    const rawId = String(npcRaw.id || npcName).trim().toLowerCase().replace(/[^a-zа-яё0-9_]+/gi, '_');
-    const msgsRaw = Array.isArray(json.messages)
-        ? json.messages.map(m => (typeof m === 'string' ? m : String(m?.text || '')))
-        : (typeof json.message === 'string' && json.message.trim() ? [json.message] : []);
-    const msgs = msgsRaw.map(m => cleanNpcMessage(m, npcName)).filter(Boolean);
+    const cleanedMessages = messages.map(message => cleanNpcMessage(message, npcName)).filter(Boolean);
 
-    const secRaw = json.secondary_npc && typeof json.secondary_npc === 'object' && json.secondary_npc.name ? json.secondary_npc : null;
-    const secWill = String(secRaw?.willingness || '').trim().toLowerCase();
-    const secondaryNpc = secRaw ? {
-        id: String(secRaw.id || secRaw.name).trim().toLowerCase().replace(/[^a-zа-яё0-9_]+/gi, '_') || 'npc_2',
-        name: String(secRaw.name).trim(),
-        role: String(secRaw.role || 'Участник').trim(),
-        bio: String(secRaw.bio || '').trim(),
-        secret: String(secRaw.secret || '').trim(),
-        speechStyle: String(secRaw.speech_style || secRaw.speechStyle || '').trim(),
+    const secRaw = json?.secondary_npc;
+    const secName = readText(secRaw?.name);
+    const secWill = readText(secRaw?.willingness).toLowerCase();
+    const secondaryNpc = secName ? {
+        id: (readText(secRaw.id) || secName).toLowerCase().replace(/[^a-zа-яё0-9_]+/gi, '_') || 'npc_2',
+        name: secName,
+        role: readText(secRaw.role) || 'Участник',
+        bio: readText(secRaw.bio),
+        secret: readText(secRaw.secret),
+        speechStyle: readText(secRaw.speech_style) || readText(secRaw.speechStyle),
         willingness: VALID_WILLINGNESS.has(secWill) ? secWill : 'normal',
-        status: String(secRaw.status || 'был(а) недавно').trim(),
-        knowsMainChat: Boolean(secRaw.knows_main_chat),
+        status: readText(secRaw.status) || 'был(а) недавно',
+        knowsMainChat: allowMainChatGrant && secRaw.knows_main_chat === true,
     } : null;
 
-    const strArr = v => (Array.isArray(v) ? v.map(x => String(x || '').trim()).filter(Boolean) : []);
-    const npcStateRaw = String(json.npc_state || '').trim().toLowerCase();
-    const npcWillRaw = String(npcRaw.willingness || '').trim().toLowerCase();
-
+    const npcState = readText(json?.npc_state).toLowerCase();
+    const npcWill = readText(npcRaw.willingness).toLowerCase();
+    const chapter = readNumber(json?.chapter, null);
+    const tension = readNumber(json?.tension, null);
     return {
-        title: String(json.title || '').trim(),
-        hook: String(json.hook || '').trim(),
-        objective: String(json.objective || '').trim(),
-        chapter: json.chapter != null ? Math.max(1, Math.min(999, Number(json.chapter) || 1)) : null,
-        chapterTitle: String(json.chapter_title || '').trim(),
-        tension: json.tension != null ? Math.max(0, Math.min(100, Number(json.tension) || 25)) : null,
-        nextHint: String(json.next_hint || '').trim(),
-        tasks: strArr(json.tasks),
-        completedTasks: strArr(json.completed_tasks),
-        newTasks: strArr(json.new_tasks),
-        gmNotes: String(json.gm_notes || '').trim(),
-        newClues: strArr(json.new_clues),
-        npcState: VALID_NPC_STATES.has(npcStateRaw) ? npcStateRaw : '',
-        npcStateReason: String(json.npc_state_reason || '').trim(),
-        noReply: Boolean(json.no_reply),
-        ignoredReason: String(json.ignored_reason || '').trim(),
-        playerDead: Boolean(json.player_dead),
-        deathTitle: String(json.death_title || '').trim(),
-        deathReason: String(json.death_reason || '').trim(),
-        triggerCall: Boolean(json.trigger_call),
-        callOpening: cleanNpcMessage(String(json.call_opening || ''), npcName),
+        title: readText(json?.title),
+        hook: readText(json?.hook),
+        objective: readText(json?.objective),
+        chapter: chapter == null ? null : Math.max(1, Math.min(999, Math.trunc(chapter))),
+        chapterTitle: readText(json?.chapter_title),
+        tension: tension == null ? null : Math.max(0, Math.min(100, tension)),
+        nextHint: readText(json?.next_hint),
+        tasks: readTextList(json?.tasks),
+        completedTasks: readTextList(json?.completed_tasks),
+        newTasks: readTextList(json?.new_tasks),
+        gmNotes: readText(json?.gm_notes),
+        newClues: readTextList(json?.new_clues),
+        npcState: VALID_NPC_STATES.has(npcState) ? npcState : '',
+        npcStateReason: readText(json?.npc_state_reason),
+        noReply: json?.no_reply === true,
+        ignoredReason: readText(json?.ignored_reason),
+        playerDead: json?.player_dead === true,
+        deathTitle: readText(json?.death_title),
+        deathReason: readText(json?.death_reason),
+        triggerCall: json?.trigger_call === true,
+        callOpening: cleanNpcMessage(readText(json?.call_opening), npcName),
         npc: {
             id: rawId || 'npc_1',
             name: npcName,
-            role: String(npcRaw.role || json.npc_role || 'Собеседник').trim(),
-            bio: String(npcRaw.bio || '').trim(),
-            secret: String(npcRaw.secret || '').trim(),
-            speechStyle: String(npcRaw.speech_style || npcRaw.speechStyle || '').trim(),
-            willingness: VALID_WILLINGNESS.has(npcWillRaw) ? npcWillRaw : '',
-            status: String(npcRaw.status || 'в сети').trim(),
-            knowsMainChat: Boolean(npcRaw.knows_main_chat),
+            role: readText(npcRaw.role) || readText(json?.npc_role),
+            bio: readText(npcRaw.bio),
+            secret: readText(npcRaw.secret),
+            speechStyle: readText(npcRaw.speech_style) || readText(npcRaw.speechStyle),
+            willingness: VALID_WILLINGNESS.has(npcWill) ? npcWill : '',
+            status: readText(npcRaw.status),
+            knowsMainChat: allowMainChatGrant && npcRaw.knows_main_chat === true,
         },
         secondaryNpc,
-        messages: msgs,
-        choices: Array.isArray(json.choices) ? json.choices.map(c => String(c || '').trim()).filter(Boolean).slice(0, 4) : [],
+        messages: cleanedMessages,
+        choices: readTextList(json?.choices).slice(0, 4),
     };
 }
 
@@ -788,6 +806,7 @@ const uid = (prefix = 'id') => `${prefix}_${Date.now().toString(36)}_${(seq++).t
 
 export function applyStoryPacket(story, packet, { markUnread = true, activeNpcId = null } = {}) {
     const next = normalizeStory(story, story?.avatar, story?.charName);
+    if (next.playerDead) return { story: next, npc: null, added: [], taskCompleted: false };
     next.mode = 'story';
     if (packet.title) next.title = packet.title;
     if (packet.hook) next.hook = packet.hook;
@@ -804,12 +823,15 @@ export function applyStoryPacket(story, packet, { markUnread = true, activeNpcId
     }
     for (const doneText of packet.completedTasks || []) {
         const needle = doneText.toLowerCase();
-        for (const t of next.tasks) {
-            if (!t.done && (t.text.toLowerCase().includes(needle) || needle.includes(t.text.toLowerCase()))) {
-                t.done = true;
-                taskCompleted = true;
-            }
-        }
+        const exact = next.tasks.find(task => task.text.toLowerCase() === needle);
+        const partial = exact ? [] : next.tasks.filter(task => {
+            const text = task.text.toLowerCase();
+            return text.includes(needle) || needle.includes(text);
+        });
+        const matched = exact || (partial.length === 1 ? partial[0] : null);
+        if (!matched || matched.done) continue;
+        matched.done = true;
+        taskCompleted = true;
     }
     for (const nt of packet.newTasks || []) {
         if (!next.tasks.some(t => t.text.toLowerCase() === nt.toLowerCase())) {
@@ -823,12 +845,13 @@ export function applyStoryPacket(story, packet, { markUnread = true, activeNpcId
         }
     }
 
-    let npc = next.npcs.find(n => n.id === packet.npc.id || n.name.toLowerCase() === packet.npc.name.toLowerCase());
+    let npc = next.npcs.find(n => n.id === packet.npc.id)
+        || next.npcs.find(n => n.name.toLowerCase() === packet.npc.name.toLowerCase());
     if (!npc) {
         npc = normalizeNpc({
             id: packet.npc.id,
             name: packet.npc.name,
-            role: packet.npc.role,
+            role: packet.npc.role || 'Собеседник',
             bio: packet.npc.bio,
             secret: packet.npc.secret,
             speechStyle: packet.npc.speechStyle || '',
@@ -850,11 +873,16 @@ export function applyStoryPacket(story, packet, { markUnread = true, activeNpcId
         if (packet.npc.speechStyle && !npc.speechStyle) npc.speechStyle = packet.npc.speechStyle;
         if (packet.npc.willingness) npc.willingness = packet.npc.willingness;
         if (packet.npc.knowsMainChat) npc.knowsMainChat = true;
-        if (packet.npcState) npc.state = packet.npcState;
+        const wasUnavailable = npc.state === 'dead' || npc.state === 'blocked';
+        if (packet.npcState && packet.npcState !== npc.state) {
+            npc.state = packet.npcState;
+            npc.stateReason = '';
+        }
         if (packet.npcStateReason) npc.stateReason = packet.npcStateReason;
         if (npc.state === 'dead') npc.status = 'нет сигнала';
         else if (npc.state === 'blocked') npc.status = 'в чёрном списке';
         else if (packet.npc.status) npc.status = packet.npc.status;
+        else if (wasUnavailable) npc.status = 'в сети';
     }
 
     if (packet.secondaryNpc?.name) {
@@ -916,10 +944,18 @@ export function applyStoryPacket(story, packet, { markUnread = true, activeNpcId
     return { story: next, npc, added, taskCompleted };
 }
 
+export function npcMessageBlockReason(story, npc) {
+    if (story.playerDead) return 'Ваш персонаж погиб. Начните с последнего чекпоинта или заново.';
+    if (!npc) return 'Контакт не найден в сюжете.';
+    if (npc.state === 'blocked') return npc.stateReason || `${npc.name} заблокировал(а) вас.`;
+    if (npc.state === 'dead') return npc.stateReason || `${npc.name} больше не выйдет на связь.`;
+    return '';
+}
+
 export function appendUserNpcMessage(story, npcId, userName, text, forward = null, voice = null) {
     const next = normalizeStory(story, story?.avatar, story?.charName);
     const npc = next.npcs.find(n => n.id === npcId);
-    if (!npc) return { story: next, message: null };
+    if (npcMessageBlockReason(next, npc)) return { story: next, message: null };
     const message = {
         id: uid('nu'),
         isUser: true,
@@ -1091,26 +1127,23 @@ export function buildCallTurnPrompt({
 
 /** Парсит JSON ответа телефонного звонка с фолбэком на чистый текст. */
 export function parseCallPacket(raw, speakerName = '') {
-    const obj = extractJson(raw);
+    const text = typeof raw === 'string' && raw.length <= MAX_MODEL_PACKET_LENGTH ? stripLeadingThoughts(raw) : '';
+    const obj = extractJson(text);
     const cleanSpeech = (text) => cleanNpcMessage(
         String(text || '').replace(/\*[^*]{1,90}\*/g, ' ').replace(/\s+/g, ' ').trim(),
         speakerName,
     );
-    const reply = obj?.reply ? cleanSpeech(obj.reply) : cleanSpeech(raw);
-    const choices = Array.isArray(obj?.choices)
-        ? obj.choices.map(c => String(c || '').trim()).filter(Boolean).slice(0, 3)
-        : [];
-    const rawState = String(obj?.npcState || '').trim().toLowerCase();
-    const npcState = ['active', 'restricted', 'blocked', 'dead'].includes(rawState) ? rawState : '';
+    const reply = obj || looksLikeJson(text) ? cleanSpeech(readText(obj?.reply)) : cleanSpeech(text);
+    const rawState = readText(obj?.npcState).toLowerCase();
     return {
         reply: reply || 'Алло?.. Связь прерывается, повтори ещё раз.',
-        emotion: String(obj?.emotion || 'neutral').trim().toLowerCase() || 'neutral',
-        choices,
-        endCall: Boolean(obj?.endCall),
-        hint: String(obj?.hint || '').trim().slice(0, 220),
-        npcState,
-        playerDead: Boolean(obj?.playerDead),
-        deathTitle: String(obj?.deathTitle || '').trim().slice(0, 80),
-        deathReason: String(obj?.deathReason || '').trim().slice(0, 260),
+        emotion: readText(obj?.emotion).toLowerCase() || 'neutral',
+        choices: readTextList(obj?.choices).slice(0, 3),
+        endCall: obj?.endCall === true,
+        hint: readText(obj?.hint).slice(0, 220),
+        npcState: VALID_NPC_STATES.has(rawState) ? rawState : '',
+        playerDead: obj?.playerDead === true,
+        deathTitle: readText(obj?.deathTitle).slice(0, 80),
+        deathReason: readText(obj?.deathReason).slice(0, 260),
     };
 }
