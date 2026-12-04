@@ -2,6 +2,7 @@ import { createMessage, messageId, sameMessageView } from './core/message.js';
 import { buildPrompt, recentHistory } from './core/prompt.js';
 import { lastUnreadOutgoing, readUpTo } from './core/read.js';
 import { parseReplyParts, replySchedule } from './core/reply.js';
+import { parseMainStoryReply } from './core/story.js';
 import { photoAttemptActive, PHOTO_ATTEMPT_MS } from './core/character-photo.js';
 import { voiceAttemptActive, voiceConfig, VOICE_ATTEMPT_MS } from './core/voice.js';
 import { validAvatar } from './core/settings.js';
@@ -27,7 +28,7 @@ import { openCallOverlay } from './ui/call.js';
 import { decideCallPickup } from './core/call.js';
 import { speakCallLine, requestCallTurn } from './st/call-engine.js';
 import {
-    getStory, updateStory, sendNpcMessage, triggerStoryNpcEvent,
+    getStory, updateStory, onStoryChanged, sendNpcMessage, triggerStoryNpcEvent,
     deleteStoryNpcMessage, clearStoryNpcMessages, removeStoryNpc,
     appendNpcCallLog, applyCallOutcomeToStory,
 } from './st/story-engine.js';
@@ -38,7 +39,7 @@ const EXPIRED_PHOTO_REFRESH_MS = 30_000;
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 const replyQueues = new Map();
 const IDENTITY_MACROS = /{{(?:char|user|group|groupNotMuted|charIfNotGroup)}}|<(?:USER|BOT|CHAR|GROUP|CHARIFNOTGROUP)>/gi;
-let opening = false;
+let conversationOpenRequest = 0;
 let visibleConversation;
 let pendingMainForward = null;
 let pendingNpcForward = null;
@@ -112,9 +113,9 @@ function showSaved(screen, { views }) {
     return readIds;
 }
 
-async function saveReply(conv, messages, { replyTo, positionalTarget, reconciliationId }) {
+async function saveReply(conv, messages, { replyTo, positionalTarget, reconciliationId, choices }) {
     try {
-        return await conv.append(messages, { retryOnFailure: false, replyTo, positionalTarget, reconciliationId });
+        return await conv.append(messages, { retryOnFailure: false, replyTo, positionalTarget, reconciliationId, choices });
     } catch {
         if (isOpenInTavern(conv)) throw new ReplyError('файл открыт в обычном чате SillyTavern');
         // Потерянное подтверждение POST могло оставить весь ответ в файле.
@@ -356,6 +357,8 @@ async function requestBubbles(conv, character, history, { replyTo, snapshot, sig
     const characterPhotos = await conv.hasPhotoSlot();
     if (signal.aborted) return;
     let reconciliationId;
+    let storyReply = false;
+    let suggestReplies = false;
     const promptOptions = { card, userName, persona, historyWindow, imageMode: settings.imageMode,
         characterPhotos,
         summary: settings.memoryEnabled && history.some(view => view.id === summary?.upToId) ? summary : undefined,
@@ -367,7 +370,11 @@ async function requestBubbles(conv, character, history, { replyTo, snapshot, sig
         refreshVisibleMood(conv);
         const ctx = getCtx();
         const relHint = relationshipPromptHint(conv.avatar);
+        const story = getStory(character.avatar, character.name);
+        storyReply = story.mode === 'story' && !story.playerDead;
+        suggestReplies = storyReplyChoicesEnabled(story);
         const options = { ...promptOptions, mood: hint, relationship: relHint,
+            suggestReplies,
             photoStyle: characterPhotos ? currentPhotoPromptStyle(ctx) : undefined,
             characterVoice: voiceAvailable(getSettings(ctx), conv.avatar) };
         return {
@@ -391,15 +398,18 @@ async function requestBubbles(conv, character, history, { replyTo, snapshot, sig
     if (text == null || signal.aborted) return;
     const allowPhoto = Boolean(await photoLimitFor(conv));
     if (signal.aborted) return;
+    const packet = storyReply ? parseMainStoryReply(text) : { text };
     const options = { ...names, maxBubbles, allowPhoto, allowVoice: voiceAvailable(getSettings(), conv.avatar),
         countMedia: maxBubbles != null };
-    let bubbles = parseReplyParts(text, options);
+    let bubbles = parseReplyParts(packet.text, options);
     if (maxBubbles && bubbles.length > maxBubbles) {
-        bubbles = parseReplyParts(text, { ...options, allowPhoto: false });
-        if (bubbles.length > maxBubbles) bubbles = parseReplyParts(text, { ...options, allowPhoto: false, allowVoice: false });
+        bubbles = parseReplyParts(packet.text, { ...options, allowPhoto: false });
+        if (bubbles.length > maxBubbles) bubbles = parseReplyParts(packet.text, { ...options, allowPhoto: false, allowVoice: false });
     }
     if (!bubbles.length) throw new ReplyError('пустой ответ');
-    return { bubbles, names, reconciliationId };
+    const choices = suggestReplies && storyReplyChoicesEnabled(getStory(character.avatar, character.name))
+        ? packet.choices : undefined;
+    return { bubbles, names, reconciliationId, choices };
 }
 
 async function replyOnce(job, history, target) {
@@ -409,13 +419,13 @@ async function replyOnce(job, history, target) {
     const { signal } = job.request;
     const reply = await requestBubbles(conv, character, history, { replyTo, snapshot, signal });
     if (!reply) return;
-    const { bubbles, names, reconciliationId } = reply;
+    const { bubbles, names, reconciliationId, choices } = reply;
     const { typingAt, sendDates } = replySchedule(bubbles);
     const messages = bubbles.map(({ text, photo, voice }, index) => createMessage({
         id: newMessageId(), isUser: false, name: names.charName, text, photo, voice, now: sendDates[index], replyTo,
     }));
     const outgoingBeforeSave = visibleConversation?.lastOutgoing;
-    const saved = await saveReplyWithMedia(conv, messages, { ...target, reconciliationId }, signal);
+    const saved = await saveReplyWithMedia(conv, messages, { ...target, reconciliationId, choices }, signal);
     if (!saved && signal.aborted) return;
     const screen = screenFor(conv);
     if (saved?.photoSkipped) {
@@ -485,13 +495,13 @@ export async function generateProactive(conv, character, { reason, at, limit, sn
         snapshot, settings, signal, proactive: reason, now: at, maxBubbles: limit, beforeRequest, beforeCaption, onRequestStart,
     });
     if (!reply) return;
-    const { bubbles, names, reconciliationId } = reply;
+    const { bubbles, names, reconciliationId, choices } = reply;
     const messages = bubbles.map(({ text, photo, voice }) => {
         const message = createMessage({ id: newMessageId(), name: names.charName, text, photo, voice, now: at });
         message.extra.svyazProactive = reason;
         return message;
     });
-    const saved = await saveReplyWithMedia(conv, messages, { reconciliationId }, signal, save);
+    const saved = await saveReplyWithMedia(conv, messages, { reconciliationId, choices }, signal, save);
     if (saved) void scheduleMemory(conv, names);
     return saved;
 }
@@ -739,18 +749,49 @@ function npcBannerAndLock(npc, ch) {
     return { banner: null, lockedReason: '' };
 }
 
-async function deliverNpcBurst(scr, added, { typingDelay = 520 } = {}) {
-    if (!added?.length || !scr?.isOpen()) return;
+function storyReplyChoicesEnabled(story) {
+    return story.mode === 'story' && story.suggestReplies && !story.playerDead;
+}
+
+function watchReplyChoices(screen, character, npcId = null) {
+    const unsubscribe = onStoryChanged(story => {
+        if (story.avatar !== character.avatar) return;
+        const npc = npcId && story.npcs.find(contact => contact.id === npcId);
+        const canReply = !npcId || Boolean(npc && npc.state !== 'dead' && npc.state !== 'blocked');
+        const savedMessage = npcId ? npc?.messages.at(-1) ?? null : undefined;
+        screen.setChoicesEnabled(storyReplyChoicesEnabled(story) && canReply, savedMessage);
+    });
+    screen.signal.addEventListener('abort', unsubscribe, { once: true });
+}
+
+const NPC_BURST_DELAY_MS = 520;
+
+function activeNpcThread(avatar) {
+    const hub = getOpenHub();
+    const screen = getOpenScreen();
+    const thread = screen?.thread;
+    const active = hub?.getActiveThread();
+    if (hub?.isOpen() && thread?.kind === 'npc' && thread.avatar === avatar
+        && active?.kind === 'npc' && active.avatar === avatar && active.npcId === thread.npcId
+        && screen.isOpen() && hub.stageEl().contains(screen.el)) {
+        return { npcId: thread.npcId, screen };
+    }
+}
+
+async function deliverNpcBurst(scr, added, character, npcId) {
     const s = getSettings();
     for (let i = 0; i < added.length; i += 1) {
-        if (!scr.isOpen()) return;
         if (i > 0) {
             scr.setTyping(true);
-            await sleepMs(Math.min(820, Math.max(380, typingDelay)));
+            await sleepMs(NPC_BURST_DELAY_MS);
             if (!scr.isOpen()) return;
             scr.setTyping(false);
         }
-        scr.addMessage(added[i]);
+        const thread = activeNpcThread(character.avatar);
+        if (thread?.npcId !== npcId || thread.screen !== scr) return;
+        const message = added[i];
+        if (scr.hasMessage(message.id)) continue;
+        scr.addMessage(message);
         playUiSound(s.uiTheme, 'incoming', s.uiSounds);
     }
 }
@@ -785,7 +826,9 @@ async function startPhoneCall({ ch, npc = null, direction = 'outgoing', openingL
         if (!overlay.isOpen() || !packet?.reply) return;
         callHistory.push({ from: 'bot', text: packet.reply });
         overlay.addLine('bot', packet.reply, 'tts');
-        const updatedStory = applyCallOutcomeToStory(ch.avatar, npc?.id || null, packet, ch.name);
+        const updatedStory = applyCallOutcomeToStory(ch.avatar, npc?.id || null, packet, ch.name, {
+            privateReply: npc?.knowsMainChat,
+        });
 
         currentSpeech?.stop?.();
         overlay.setSpeaker('bot');
@@ -888,12 +931,11 @@ async function startPhoneCall({ ch, npc = null, direction = 'outgoing', openingL
 
             if (npc) {
                 appendNpcCallLog(ch.avatar, npc.id, logText, ch.name);
-                const scr = getOpenScreen();
-                const active = getOpenHub()?.getActiveThread?.();
-                if (scr?.isOpen() && active?.kind === 'npc' && active.npcId === npc.id) {
+                const active = activeNpcThread(ch.avatar);
+                if (active?.npcId === npc.id) {
                     const updatedNpc = getStory(ch.avatar, ch.name).npcs.find(n => n.id === npc.id);
                     const lastMsg = updatedNpc?.messages?.at(-1);
-                    if (lastMsg) scr.addMessage(lastMsg);
+                    if (lastMsg) active.screen.addMessage(lastMsg);
                 }
             } else if (visibleConversation?.avatar === ch.avatar) {
                 const conv = visibleConversation.conversation;
@@ -950,10 +992,10 @@ async function startPhoneCall({ ch, npc = null, direction = 'outgoing', openingL
 
 async function fireStoryEvent(character, reason = 'mid_chat') {
     if (!character?.avatar || !getSettings().enabled) return;
-    const hub = getOpenHub();
-    const active = hub?.getActiveThread?.();
-    const activeNpcId = active?.kind === 'npc' && active.avatar === character.avatar ? active.npcId : null;
-    const res = await triggerStoryNpcEvent(character, { reason, activeNpcId });
+    const res = await triggerStoryNpcEvent(character, {
+        reason,
+        getActiveNpcId: () => activeNpcThread(character.avatar)?.npcId,
+    });
     if (!res?.npc) return;
 
     const s = getSettings();
@@ -962,10 +1004,9 @@ async function fireStoryEvent(character, reason = 'mid_chat') {
 
     if (res.added?.length) {
         const lastText = res.added.at(-1)?.text || 'Новое сообщение';
-        if (activeNpcId === res.npc.id && getOpenScreen()?.isOpen()) {
-            const scr = getOpenScreen();
-            await deliverNpcBurst(scr, res.added);
-            if (scr.isOpen() && res.npc.choices?.length) scr.setChoices(res.npc.choices);
+        const currentThread = activeNpcThread(character.avatar);
+        if (currentThread?.npcId === res.npc.id) {
+            await deliverNpcBurst(currentThread.screen, res.added, character, res.npc.id);
         } else {
             showStoryNotification({
                 sender: res.npc.name,
@@ -1038,6 +1079,7 @@ function handleForwardMessage({ ch, view, sourceKind, sourceNpcId = null, source
 }
 
 function openNpcConversation(ch, npcId) {
+    conversationOpenRequest += 1;
     const hub = getOpenHub();
     const story = getStory(ch.avatar, ch.name);
     const npc = story.npcs.find(n => n.id === npcId);
@@ -1045,12 +1087,14 @@ function openNpcConversation(ch, npcId) {
 
     const initialMeta = npcBannerAndLock(npc, ch);
     const screen = openScreen({
+        thread: { kind: 'npc', avatar: ch.avatar, npcId },
         name: npc.name,
         roleBadge: npc.role || '',
         avatarColor: npc.color,
         subtitle: npc.status || 'в сети',
         views: npc.messages,
-        choices: npc.choices,
+        choicesEnabled: storyReplyChoicesEnabled(story),
+        savedChoiceMessage: npc.messages.at(-1) ?? null,
         contactBanner: initialMeta.banner,
         inputLockedReason: initialMeta.lockedReason,
         container: hub?.isOpen() ? hub.stageEl() : undefined,
@@ -1075,9 +1119,9 @@ function openNpcConversation(ch, npcId) {
             toast('info', `${npc.name} удалён(а) из контактов.`);
             hub?.openMainDialog(ch.avatar);
         },
-        onChoice: (choiceText, scr) => handleNpcSend(choiceText, scr),
         onSend: (draft, scr) => handleNpcSend(draft.voice?.text || draft.text, scr, draft.forward || null, draft.voice || null),
     });
+    watchReplyChoices(screen, ch, npcId);
 
     for (const m of npc.messages) {
         if (m.isUser) screen.setRead(m.id, true);
@@ -1086,7 +1130,6 @@ function openNpcConversation(ch, npcId) {
     async function handleNpcSend(text, scr, forward = null, voice = null) {
         const clean = String(text || '').trim();
         if (!clean && !forward?.text && !voice) return;
-        scr.setChoices([]);
         scr.setTyping(true);
         playUiSound(getSettings().uiTheme, 'sent', getSettings().uiSounds);
         let sentMsgId = null;
@@ -1117,11 +1160,10 @@ function openNpcConversation(ch, npcId) {
             if (res?.story?.playerDead) playUiSound(getSettings().uiTheme, 'death', getSettings().uiSounds);
 
             if (res?.added?.length) {
-                await deliverNpcBurst(scr, res.added);
+                await deliverNpcBurst(scr, res.added, ch, npcId);
             } else if (res?.noReply) {
                 toast('info', `${curNpc?.name || npc.name}: прочитано, без ответа.`);
             }
-            if (scr.isOpen() && res?.npc?.choices?.length) scr.setChoices(res.npc.choices);
 
             if (res?.packet?.triggerCall && !res?.story?.playerDead && curNpc?.state !== 'dead' && curNpc?.state !== 'blocked') {
                 setTimeout(() => {
@@ -1212,26 +1254,25 @@ export async function openMessengerHub(targetAvatar = null) {
     }
     const ch = !ctx.groupId && ctx.characterId != null ? ctx.characters?.[ctx.characterId] : null;
     const initialAvatar = targetAvatar || (ch && validAvatar(ch.avatar) ? ch.avatar : null);
-    let closingFromHub = false;
+    const request = ++conversationOpenRequest;
     const hub = await openHub({
         initialAvatar,
         initialView: targetAvatar ? 'chat' : 'list',
-        onOpenMain: avatar => openForAvatar(avatar, { viaHub: true }),
+        onOpenMain: (avatar, characterId) => {
+            const character = getCtx().characters?.find(entry => entry?.avatar === avatar);
+            if (character) return openForCharacter(character, characterId);
+        },
         onOpenNpc: (character, npcId) => openNpcConversation(character, npcId),
-        onHideScreen: () => getOpenScreen()?.close(true),
+        onHideScreen: hideConversationScreen,
         onTriggerEvent: (character) => fireStoryEvent(character, 'manual'),
         onTriggerProactive: avatar => triggerProactiveNow(avatar),
         onSimulateIncomingCall: character => startPhoneCall({ ch: character, direction: 'incoming' }),
         onCallContact: (character, npc) => startPhoneCall({ ch: character, npc, direction: 'outgoing' }),
-        onClose: () => {
-            if (closingFromHub) return;
-            closingFromHub = true;
-            getOpenScreen()?.close(true);
-        },
+        onClose: hideConversationScreen,
     });
     if (!hub.isOpen()) return hub;
     const hostAvatar = hub.getHostAvatar();
-    if (hostAvatar && (targetAvatar || hub.isDesktop())) {
+    if (request === conversationOpenRequest && hostAvatar && (targetAvatar || hub.isDesktop())) {
         hub.openMainDialog(hostAvatar);
     }
     return hub;
@@ -1245,21 +1286,36 @@ export async function openForCurrentCharacter() {
     const characterId = ctx.characterId;
     const ch = characterId == null ? null : ctx.characters?.[characterId];
     if (!ch) return openMessengerHub();
+    const hub = getOpenHub();
+    if (hub?.isOpen()) return hub.openMainDialog(ch.avatar, characterId);
     return openForCharacter(ch, characterId);
 }
 
-export function openForAvatar(avatar, opts = {}) {
-    if (!opts.viaHub && !getOpenHub()?.isOpen()) {
-        return openMessengerHub(avatar);
-    }
-    const character = getCtx().characters?.find(entry => entry?.avatar === avatar);
-    if (character) return openForCharacter(character, undefined, opts);
+export function openForAvatar(avatar) {
+    const hub = getOpenHub();
+    if (hub?.isOpen()) return hub.openMainDialog(avatar);
+    return openMessengerHub(avatar);
+}
+
+function hideConversationScreen() {
+    conversationOpenRequest += 1;
+    getOpenScreen()?.close(true);
 }
 
 async function openForCharacter(ch, characterId) {
-    if (opening || !getSettings().enabled) return;
+    if (!getSettings().enabled) return;
+    const request = ++conversationOpenRequest;
+    const hub = getOpenHub();
     const avatar = ch.avatar;
-    if (visibleConversation?.avatar === avatar && getOpenScreen()?.isOpen()) {
+    function isCurrentRequest() {
+        if (request !== conversationOpenRequest || hub !== getOpenHub()) return false;
+        const active = hub?.getActiveThread();
+        return !hub || (active?.kind === 'main' && active.avatar === avatar);
+    }
+
+    const currentScreen = getOpenScreen();
+    if (currentScreen?.isOpen() && visibleConversation?.screen === currentScreen
+        && visibleConversation.avatar === avatar && (!hub || hub.stageEl().contains(currentScreen.el))) {
         if (pendingMainForward?.avatar === avatar && visibleConversation.send) {
             const { draft } = pendingMainForward;
             pendingMainForward = null;
@@ -1267,15 +1323,17 @@ async function openForCharacter(ch, characterId) {
         }
         return;
     }
-    opening = true;
     let conv;
     try {
         conv = await openConversation(ch);
     } catch (e) {
+        if (!isCurrentRequest()) return;
         fail('не удалось открыть переписку', e);
         return toast('error', 'Не удалось загрузить переписку. Попробуйте открыть её снова.');
-    } finally {
-        opening = false;
+    }
+    if (!isCurrentRequest()) {
+        conv.release();
+        return;
     }
 
     async function send(draft, screen) {
@@ -1343,8 +1401,6 @@ async function openForCharacter(ch, characterId) {
         }
     }
 
-    onTriggerProactiveHook(ch.avatar, conv, ch);
-
     async function retryOutgoing(id, screen) {
         const view = conv.views().find(view => view.id === id && view.isUser);
         if (!view) return;
@@ -1383,13 +1439,16 @@ async function openForCharacter(ch, characterId) {
             conv.release();
             return toast('warning', SVYAZ_CHAT_WARNING);
         }
-        const hub = getOpenHub();
+        onTriggerProactiveHook(ch.avatar, conv, ch);
         const showing = { key: conv.key, avatar, conversation: conv, send };
         const views = conv.views().map(displayView);
+        const story = getStory(ch.avatar, ch.name);
         markDialogRead(avatar);
         const screen = openScreen({
+            thread: { kind: 'main', avatar },
             name: ch.name,
-            roleBadge: getStory(ch.avatar, ch.name).mode === 'story' ? 'Главный' : '',
+            roleBadge: story.mode === 'story' ? 'Главный' : '',
+            choicesEnabled: storyReplyChoicesEnabled(story),
             avatarUrl: avatarThumbnail(avatar),
             views,
             themeId: settings.uiTheme,
@@ -1453,6 +1512,7 @@ async function openForCharacter(ch, characterId) {
         });
         showing.screen = screen;
         visibleConversation = showing;
+        watchReplyChoices(screen, ch);
         refreshVisibleMood(conv);
         watchMediaChanges(conv, showing);
         void withBrowserActivity(screenActivity(conv), () => {

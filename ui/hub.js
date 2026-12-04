@@ -1,7 +1,7 @@
 // Полноэкранный хаб «Связи»: удобный выбор персонажа, нижняя панель (Чаты/Сюжет/Связь/Темы), один крестик и проактивность.
 import { formatTime, ONLINE_AFTER_MESSAGE_MS } from '../core/time.js';
 import { validAvatar } from '../core/settings.js';
-import { STORY_GENRES, STORY_IDEAS, genreMeta } from '../core/story.js';
+import { STORY_GENRES, STORY_IDEAS, genreMeta, MAX_CUSTOM_ENDING_LENGTH } from '../core/story.js';
 import { createEmptyScenario, exportScenarioJson } from '../core/scenarios.js';
 import { RELATIONSHIP_PRESETS, relationshipStage } from '../core/relationships.js';
 import { getCtx, getSettings, onSettingsChanged, patchSettings, toast } from '../st/ctx.js';
@@ -193,6 +193,8 @@ export async function openHub(opts = {}) {
     let setupAutoTheme = true;
     let setupLethal = true;
     let setupHook = '';
+    const setupEndingDrafts = new Map();
+    let setupSuggestReplies = true;
     let editingScenario = null;
     let importOpen = false;
     let proactiveSending = false;
@@ -597,6 +599,7 @@ export async function openHub(opts = {}) {
         );
         card.append(title);
         if (story.hook) card.append(textEl('p', 'svz-side-muted', story.hook));
+        if (story.customEnding) card.append(textEl('p', 'svz-side-muted svz-story-ending-status', 'Концовка задана'));
         if (story.objective) {
             const quest = el('div', 'svz-quest-banner svz-quest-banner--inline');
             const chapterTitle = story.chapterTitle ? ` · ${story.chapterTitle}` : '';
@@ -618,6 +621,15 @@ export async function openHub(opts = {}) {
         card.append(stats, bar);
         if (story.nextHint) card.append(textEl('div', 'svz-hint-box', `💡 Что делать сейчас: ${story.nextHint}`));
         return card;
+    }
+
+    function replyChoicesToggle(checked, onChange) {
+        const label = el('label', 'svz-drawer-toggle svz-story-choices-toggle');
+        const checkbox = el('input', '', { type: 'checkbox' });
+        checkbox.checked = checked;
+        checkbox.addEventListener('change', () => onChange(checkbox.checked));
+        label.append(checkbox, textEl('span', '', 'Подсказывать варианты ответа'));
+        return label;
     }
 
     function renderStoryTab() {
@@ -810,7 +822,10 @@ export async function openHub(opts = {}) {
             saveStory({ ...getStory(ch.avatar, ch.name), autoNpcSilenceMin: Number(minInp.value) || 5 });
         });
         minRow.append(minLbl, minInp);
-        autoInner.append(lethalLbl, autoLbl, minRow);
+        const choicesToggle = replyChoicesToggle(st.suggestReplies, suggestReplies => {
+            saveStory({ ...getStory(ch.avatar, ch.name), suggestReplies });
+        });
+        autoInner.append(lethalLbl, choicesToggle, autoLbl, minRow);
         autoDetails.append(autoInner);
         panel.append(autoDetails);
 
@@ -1506,15 +1521,28 @@ export async function openHub(opts = {}) {
             wrap.append(iLbl, iWrap);
         }
 
-        const hookLbl = el('div', 'svz-setup-label');
+        const hookLbl = el('label', 'svz-setup-label', { for: 'svz-setup-hook' });
         hookLbl.textContent = 'Своя завязка или пожелание (необязательно)';
         const hookArea = el('textarea', 'svz-setup-textarea', {
+            id: 'svz-setup-hook',
             rows: '2',
             placeholder: 'Опиши свою сцену, тайну или выбери идею выше…',
         });
         hookArea.value = setupHook;
         hookArea.addEventListener('input', () => { setupHook = hookArea.value; });
         wrap.append(hookLbl, hookArea);
+
+        const endingLabel = el('label', 'svz-setup-label', { for: 'svz-setup-ending' });
+        endingLabel.textContent = 'Желаемая концовка (необязательно)';
+        const endingArea = el('textarea', 'svz-setup-textarea svz-setup-ending', {
+            id: 'svz-setup-ending',
+            rows: '2',
+            maxlength: String(MAX_CUSTOM_ENDING_LENGTH),
+            placeholder: 'Как ты хочешь завершить историю?',
+        });
+        endingArea.value = setupEndingDrafts.get(ch.avatar) ?? '';
+        endingArea.addEventListener('input', () => { setupEndingDrafts.set(ch.avatar, endingArea.value); });
+        wrap.append(endingLabel, endingArea);
 
         const autoThLbl = el('label', 'svz-drawer-toggle');
         const autoThChk = el('input', '', { type: 'checkbox' });
@@ -1536,6 +1564,7 @@ export async function openHub(opts = {}) {
         lethalSpan.textContent = '💀 Реалистичные последствия (блокировки контактов и риск гибели)';
         lethalLbl.append(lethalChk, lethalSpan);
         wrap.append(lethalLbl);
+        wrap.append(replyChoicesToggle(setupSuggestReplies, checked => { setupSuggestReplies = checked; }));
 
         const goBtn = el('button', 'svz-stage-cta svz-setup-go', { type: 'button' });
         const busy = isStoryBusy(ch.avatar);
@@ -1556,8 +1585,12 @@ export async function openHub(opts = {}) {
                     genre: setupGenre,
                     sourceMode: setupSource,
                     customHook: setupHook,
+                    customEnding: setupEndingDrafts.get(ch.avatar),
                     lethalMode: setupLethal,
+                    suggestReplies: setupSuggestReplies,
                 });
+                setupEndingDrafts.delete(ch.avatar);
+                if (closed || hostAvatar !== ch.avatar || setupPane.hidden) return;
                 setupPane.hidden = true;
                 if (res?.npc) {
                     const firstMsg = res.added?.at(-1)?.text || res.story.hook;
@@ -1573,7 +1606,7 @@ export async function openHub(opts = {}) {
                 }
             } catch (e) {
                 toast('error', e?.message || 'Не удалось запустить сюжет. Проверь подключение модели в настройках.');
-                renderStorySetup();
+                if (!closed && hostAvatar === ch.avatar && !setupPane.hidden) renderStorySetup();
             }
         });
         wrap.append(goBtn);
@@ -1590,7 +1623,7 @@ export async function openHub(opts = {}) {
         setView('chat');
     }
 
-    function openMainDialog(avatar) {
+    function openMainDialog(avatar, characterId) {
         setupPane.hidden = true;
         placeholder.hidden = true;
         activeThread = { kind: 'main', avatar };
@@ -1598,7 +1631,7 @@ export async function openHub(opts = {}) {
         setView('chat');
         applyThemeAttrs();
         renderSidebarBody();
-        void Promise.resolve(opts.onOpenMain?.(avatar)).finally(() => updateStageCloseVisibility());
+        return Promise.resolve(opts.onOpenMain?.(avatar, characterId)).finally(() => updateStageCloseVisibility());
     }
 
     function openNpcDialog(ch, npcId) {

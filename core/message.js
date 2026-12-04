@@ -2,6 +2,7 @@ import { isSpeakableText, voiceOf } from './voice.js';
 import { parseSendDate } from './time.js';
 import { generatedPhotoUrl, userImageUrl } from './image-path.js';
 import { hasFileAttachments, isEmptyPhotoMessage, photoOf } from './character-photo.js';
+import { normalizeReplyChoices } from './reply-choices.js';
 
 export function messageId(message) {
     const id = message?.extra?.svyazId;
@@ -84,6 +85,7 @@ export function toView(m, id, origin) {
     const voice = voiceOf(m, origin);
     const fileNames = fileNamesOf(m);
     const storedId = messageId(m);
+    const choices = !m.is_user && normalizeReplyChoices(m.extra?.svyazChoices);
     return {
         id: storedId ?? id,
         isUser: !!m.is_user,
@@ -107,6 +109,7 @@ export function toView(m, id, origin) {
             attemptId: voice.attemptId, ...(voice.url && { url: voice.url }) } }),
         ...(proactive && { proactive }),
         ...(fileNames.length && { fileNames }),
+        ...(choices?.length && { choices }),
     };
 }
 

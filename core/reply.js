@@ -24,14 +24,32 @@ function speakerPrefix(name) {
     return new RegExp(`^(?:\\*\\*${escaped}\\s*:\\*\\*|${escaped}\\s*:|\\*\\*${escaped}\\*\\*\\s*:)\\s*`, 'i');
 }
 
-function stripThoughts(text) {
-    const clean = text
-        .replace(/<(?:think|thought|reasoning|ooc)\b[^>]*>[\s\S]*?<\/\s*(?:think|thought|reasoning|ooc)\s*>/gi, '')
-        .replace(/<(?:think|thought|reasoning)\b[^>]*>[\s\S]*$/gi, '')
-        .replace(/\[OOC:[\s\S]*?\]/gi, '')
+export function stripServiceBlocks(text) {
+    const body = text.replace(/<(think|thought|reasoning|ooc)\b[^>]*(?:>|$)[\s\S]*?(?:<\/\s*\1\s*>|$)/gi, '');
+    return stripBracketOoc(body)
         .replace(/^(?:Thinking\s+Process|Thoughts?)\s*:[\s\S]*?(?:\n{2,}|$)/i, '')
         .trim();
-    return /^<(?:think|thought|reasoning)\b/i.test(clean) ? '' : clean;
+}
+
+function stripBracketOoc(text) {
+    const marker = /\[OOC:/gi;
+    let clean = '';
+    let cursor = 0;
+    let opening;
+    while ((opening = marker.exec(text)) !== null) {
+        clean += text.slice(cursor, opening.index);
+        let depth = 1;
+        const content = /"(?:[^"\\]|\\.)*"|[\[\]]/g;
+        content.lastIndex = marker.lastIndex;
+        let token;
+        while (depth && (token = content.exec(text)) !== null) {
+            if (token[0] === '[') depth += 1;
+            if (token[0] === ']') depth -= 1;
+        }
+        cursor = depth ? text.length : content.lastIndex;
+        marker.lastIndex = cursor;
+    }
+    return clean + text.slice(cursor);
 }
 
 function stripNarrativeWrappers(text, charPrefix) {
@@ -194,7 +212,7 @@ export function parseReplyParts(text, { charName, userName, maxBubbles = DEFAULT
     const userPrefix = speakerPrefix(userName);
     const charPrefix = speakerPrefix(charName);
     const lines = [];
-    const body = stripThoughts(stripFence(stripThoughts(text.replace(/\r\n?/g, '\n'))));
+    const body = stripServiceBlocks(stripFence(stripServiceBlocks(text.replace(/\r\n?/g, '\n'))));
     for (const line of body.split('\n')) {
         const trimmed = line.trim();
         if (userPrefix?.test(trimmed)) break;

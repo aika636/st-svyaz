@@ -1,9 +1,12 @@
 // Чистая логика сюжетного режима для конкретного персонажа: жанры, состояние, НПС и промпты Мастера.
 
 import { countProactive } from './proactive.js';
+import { stripServiceBlocks } from './reply.js';
+import { normalizeReplyChoices, REPLY_CHOICES_RULE } from './reply-choices.js';
 
 const MINUTE_MS = 60_000;
 const MAX_MODEL_PACKET_LENGTH = 65_536;
+export const MAX_CUSTOM_ENDING_LENGTH = 300;
 
 export const STORY_GENRES = Object.freeze([
     {
@@ -40,6 +43,13 @@ export const STORY_GENRES = Object.freeze([
         id: 'thriller',
         name: 'Детектив / Триллер',
         desc: 'Улики, свидетели, таинственные чаты в духе Duskwood',
+        theme: 'duskwood',
+    },
+    {
+        id: 'missing_people',
+        name: 'Пропажа людей',
+        desc: 'Поиск пропавшего, последние сообщения, свидетели и версии',
+        tone: 'Пиши сдержанно и тревожно. Восстанавливай последние контакты и маршрут пропавшего, сверяй показания и проверяй конкурирующие версии по уликам.',
         theme: 'duskwood',
     },
     {
@@ -96,6 +106,11 @@ export const STORY_IDEAS = Object.freeze({
         'Адвокат присылает копию документа с противоречием в датах и просит проверить алиби',
         'Эксперт из лаборатории шепчет, что ключевую экспертизу подменили до передачи дела в архив',
     ],
+    missing_people: [
+        'Вера присылает последнее сообщение пропавшего брата: он просил встретить его у остановки, которую закрыли месяц назад',
+        'Два свидетеля уверены, что видели пропавшую в одно время в разных концах города',
+        'В журнале дежурного появилась запись о возвращении пропавшего, но дежурный утверждает, что ничего не писал',
+    ],
     silenthill: [
         'Сотрудница старого пансионата утверждает, что видела твою вещь в запертой комнате 204',
         'Попутчик с заправки оставил номер и просит не ехать по короткой дороге через озеро',
@@ -130,8 +145,10 @@ export function emptyStory(avatar = '', charName = '') {
         mode: 'normal', // 'normal' | 'story'
         genre: 'horror',
         scenarioId: '',
+        restorationId: '',
         title: '',
         hook: '',
+        customEnding: '',
         objective: '',
         chapter: 1,
         chapterTitle: '',
@@ -146,6 +163,7 @@ export function emptyStory(avatar = '', charName = '') {
         nextHint: '',
         checkpoints: [],
         autoNpcEvents: true,
+        suggestReplies: true,
         autoNpcSilenceMin: 5,
         clues: [],
         gmNotes: '',
@@ -165,6 +183,10 @@ function isRecord(value) {
 
 function readText(value) {
     return typeof value === 'string' ? value.trim() : '';
+}
+
+export function normalizeCustomEnding(value) {
+    return readText(value).slice(0, MAX_CUSTOM_ENDING_LENGTH).trimEnd();
 }
 
 function readTextList(value) {
@@ -218,11 +240,14 @@ export function normalizeStory(raw, avatar = '', charName = '') {
     for (const key of ['scenarioId', 'title', 'hook', 'objective', 'chapterTitle', 'nextHint', 'deathTitle', 'deathReason', 'gmNotes']) {
         out[key] = readText(out[key]);
     }
+    out.restorationId = readText(out.restorationId);
     out.lethalMode = out.lethalMode !== false;
     out.playerDead = out.playerDead === true;
     out.chapter = Math.max(1, Math.min(999, Math.trunc(readNumber(out.chapter, base.chapter))));
     out.tension = Math.max(0, Math.min(100, readNumber(out.tension, base.tension)));
     out.autoNpcEvents = out.autoNpcEvents !== false;
+    out.suggestReplies = out.suggestReplies !== false;
+    out.customEnding = out.scenarioId ? '' : normalizeCustomEnding(out.customEnding);
     out.autoNpcSilenceMin = Math.max(1, Math.min(180, readNumber(out.autoNpcSilenceMin, base.autoNpcSilenceMin)));
     out.tasks = Array.isArray(out.tasks)
         ? out.tasks.map((task, index) => ({
@@ -270,6 +295,39 @@ function normalizeNpc(n, idx = 0) {
     const id = readText(n.id) || `npc_${idx}_${name.toLowerCase().replace(/[^a-zа-яё0-9]+/gi, '_')}`;
     const state = VALID_NPC_STATES.has(n.state) ? n.state : 'active';
     const rawWill = readText(n.willingness).toLowerCase();
+    let storedChoices;
+    const messages = Array.isArray(n.messages) ? n.messages.map((message, index) => {
+        const text = readText(message?.text);
+        const forwarded = readText(message?.forward?.text);
+        if ((!text && !forwarded) || isCorruptRawJsonText(text)) return null;
+        storedChoices = message.choices;
+        return {
+            id: readText(message.id) || `nm_${index}_${Date.now()}`,
+            isUser: message.isUser === true,
+            name: readText(message.name) || (message.isUser ? 'Вы' : name),
+            text,
+            ...(forwarded && {
+                forward: {
+                    from: readText(message.forward.from) || 'Контакт',
+                    ...(readText(message.forward.role) && { role: readText(message.forward.role) }),
+                    text: message.forward.text,
+                },
+            }),
+            ...(message.voice && {
+                voice: {
+                    state: readText(message.voice.state) || 'done',
+                    url: typeof message.voice.url === 'string' && !message.voice.url.startsWith('blob:') ? message.voice.url : '',
+                    ext: readText(message.voice.ext) || 'webm',
+                },
+            }),
+            ts: readNumber(message.ts, Date.now()),
+        };
+    }).filter(Boolean) : [];
+    const lastMessage = messages.at(-1);
+    if (lastMessage && !lastMessage.isUser && n.lastIgnored !== true) {
+        const choices = normalizeReplyChoices(storedChoices ?? n.choices);
+        if (choices.length) lastMessage.choices = choices;
+    }
     return {
         id,
         name,
@@ -286,35 +344,7 @@ function normalizeNpc(n, idx = 0) {
         color: readText(n.color) || NPC_COLORS[idx % NPC_COLORS.length],
         status: state === 'dead' ? 'нет сигнала' : (state === 'blocked' ? 'в чёрном списке' : readText(n.status) || 'в сети'),
         unread: Math.max(0, readNumber(n.unread, 0)),
-        choices: readTextList(n.choices).slice(0, 4),
-        messages: Array.isArray(n.messages)
-            ? n.messages.map((m, mi) => {
-                const text = readText(m?.text);
-                const forwarded = readText(m?.forward?.text);
-                if ((!text && !forwarded) || isCorruptRawJsonText(text)) return null;
-                return {
-                    id: readText(m.id) || `nm_${mi}_${Date.now()}`,
-                    isUser: m.isUser === true,
-                    name: readText(m.name) || (m.isUser ? 'Вы' : name),
-                    text,
-                    ...(forwarded && {
-                        forward: {
-                            from: readText(m.forward.from) || 'Контакт',
-                            ...(readText(m.forward.role) && { role: readText(m.forward.role) }),
-                            text: m.forward.text,
-                        },
-                    }),
-                    ...(m.voice && {
-                        voice: {
-                            state: readText(m.voice.state) || 'done',
-                            url: typeof m.voice.url === 'string' && !m.voice.url.startsWith('blob:') ? m.voice.url : '',
-                            ext: readText(m.voice.ext) || 'webm',
-                        },
-                    }),
-                    ts: readNumber(m.ts, Date.now()),
-                };
-            }).filter(Boolean)
-            : [],
+        messages,
     };
 }
 
@@ -347,13 +377,16 @@ function repairJson(jsonStr) {
 
 export function extractJson(raw) {
     if (typeof raw !== 'string' || raw.length > MAX_MODEL_PACKET_LENGTH) return null;
+    return parseJsonObject(stripServiceBlocks(raw));
+}
+
+function parseJsonObject(text) {
     const tryParse = s => {
         try { return JSON.parse(s); } catch { return null; }
     };
-    const direct = tryParse(raw);
+    const direct = tryParse(text);
     if (isRecord(direct)) return direct;
     if (Array.isArray(direct)) return null;
-    const text = stripLeadingThoughts(raw);
     let start = -1;
     let depth = 0;
     let inStr = false;
@@ -387,10 +420,18 @@ export function extractJson(raw) {
     return null;
 }
 
-function stripLeadingThoughts(text) {
-    return text.trimStart().replace(
-        /^(?:<(?:think|thought|reasoning)\b[^>]*>[\s\S]*?<\/\s*(?:think|thought|reasoning)\s*>\s*)+/i, '',
-    );
+export function parseMainStoryReply(raw) {
+    if (typeof raw !== 'string') return { text: '', choices: [] };
+    const text = stripServiceBlocks(raw);
+    const json = raw.length <= MAX_MODEL_PACKET_LENGTH ? parseJsonObject(text) : null;
+    if (json && Object.hasOwn(json, 'messages')) {
+        return { text: readTextList(json.messages).join('\n\n'), choices: normalizeReplyChoices(json.choices) };
+    }
+    // У оборванного пакета показываем только целые реплики.
+    if (looksLikeJson(text) && /"(?:messages|choices)"\s*:/.test(text)) {
+        return { text: salvageArrayField(text.slice(0, MAX_MODEL_PACKET_LENGTH), 'messages').join('\n\n'), choices: [] };
+    }
+    return { text, choices: [] };
 }
 
 function looksLikeJson(text) {
@@ -419,10 +460,7 @@ function salvageArrayField(raw, fieldName) {
     return items;
 }
 
-function salvageStoryFields(raw) {
-    const text = String(raw || '')
-        .replace(/<(?:think|thought|reasoning)\b[^>]*>[\s\S]*?<\/\s*(?:think|thought|reasoning)\s*>/gi, '')
-        .trim();
+function salvageStoryFields(text) {
     const boolField = name => {
         const m = text.match(new RegExp(`"${name}"\\s*:\\s*(true|false)`, 'i'));
         return m ? m[1].toLowerCase() === 'true' : false;
@@ -444,6 +482,7 @@ function salvageStoryFields(raw) {
         tasks: salvageArrayField(text, 'tasks'),
         new_tasks: salvageArrayField(text, 'new_tasks'),
         completed_tasks: salvageArrayField(text, 'completed_tasks'),
+        completed_task_ids: salvageArrayField(text, 'completed_task_ids'),
         new_clues: salvageArrayField(text, 'new_clues'),
         npc_state: strField('npc_state'),
         npc_state_reason: strField('npc_state_reason'),
@@ -562,8 +601,7 @@ const STORY_RULES = `Ты — сценарист и ИИ-ведущий инте
   "messages": [
     "Естественное первое сообщение от 1-го лица",
     "Второе живое сообщение от 1-го лица с конкретным поводом для переписки"
-  ],
-  "choices": ["Вариант ответа 1", "Вариант ответа 2", "Вариант ответа 3"]
+  ]
 }`;
 
 const NPC_REPLY_RULES = `Ты отыгрываешь живого НПС в личной переписке на телефоне и ведёшь пошаговый интерактивный сюжет.
@@ -599,14 +637,11 @@ const NPC_REPLY_RULES = `Ты отыгрываешь живого НПС в ли
   "death_reason": "",
   "trigger_call": false,
   "call_opening": "",
-  "messages": ["Живое сообщение 1 от 1-го лица"],
-  "choices": ["Вариант ответа 1", "Вариант ответа 2", "Вариант ответа 3"]
+  "messages": ["Живое сообщение 1 от 1-го лица"]
 }`;
 
 function cleanNpcMessage(rawText, npcName = '') {
-    let s = String(rawText || '')
-        .replace(/<(?:think|thought|reasoning|ooc)\b[^>]*>[\s\S]*?<\/\s*(?:think|thought|reasoning|ooc)\s*>/gi, '')
-        .replace(/<(?:think|thought|reasoning)\b[^>]*>[\s\S]*$/gi, '')
+    let s = stripServiceBlocks(String(rawText || ''))
         .replace(/^\s*(?:[-•]\s+|\*\s{2,}|\d+\.\s+)/u, '')
         .replace(/^(?:(?:среди\s+ночи|поздно\s+ночью|внезапно|вдруг|через\s+минуту|на\s+телефон[^:\n]*|новое\s+)?(?:сообщение|смс|sms|письмо|весть|ответ)\s+(?:от|для|на)\s+[^:\n]{1,50}\s*:\s*)/iu, '')
         .replace(/^[^:\n]{1,50}(?:приходит|пришло|присылает|отправляет)\s+(?:сообщение|смс|письмо)[^:\n]*:\s*/iu, '')
@@ -623,10 +658,21 @@ function cleanNpcMessage(rawText, npcName = '') {
     return s;
 }
 
-export function buildStoryStartPrompt(digest, { genre, sourceMode = 'fresh', customHook = '' } = {}) {
+function storyReplyChoicesRule(enabled) {
+    return enabled ? REPLY_CHOICES_RULE : 'Поле "choices" пропусти.';
+}
+
+function customEndingGoal(value) {
+    const ending = normalizeCustomEnding(value);
+    if (!ending) return '';
+    return `Скрытая цель истории — желаемая концовка игрока: ${ending}\nПодводи к ней постепенно. До развязки не раскрывай её в репликах, завязке, заданиях, уликах, подсказках и других полях, видимых игроку.`;
+}
+
+export function buildStoryStartPrompt(digest, { genre, sourceMode = 'fresh', customHook = '', customEnding = '', suggestReplies = true } = {}) {
     const g = genreMeta(genre);
     const contextParts = [
         `Жанр сюжета: ${g.name} (${g.desc}).`,
+        g.tone,
         `Главный персонаж: ${digest.charName}.`,
         digest.desc ? `Описание главного персонажа: ${digest.desc}` : '',
         digest.pers ? `Характер: ${digest.pers}` : '',
@@ -636,14 +682,13 @@ export function buildStoryStartPrompt(digest, { genre, sourceMode = 'fresh', cus
     ];
     if (sourceMode === 'from_st' && digest.stChat.length) {
         contextParts.push(`Недавняя ролевая в обычном чате SillyTavern:\n${digest.stChat.join('\n')}`);
-    } else if (digest.recentMain.length) {
-        contextParts.push(`Недавняя переписка в «Связи»:\n${digest.recentMain.join('\n')}`);
     }
     if (customHook) contextParts.push(`Пожелание игрока к завязке: ${customHook}`);
+    contextParts.push(customEndingGoal(customEnding));
 
-    const user = `${contextParts.filter(Boolean).join('\n\n')}\n\nЗапусти увлекательную, небанальную историю вокруг ${digest.charName}: придумай живого первого контакта с настоящим именем/позывным, его досье и скрытый мотив, цель главы, интригующую первую улику, 2–3 живых сообщения от 1-го лица (и опционально второго персонажа истории в secondary_npc) и 3 разных варианта ответа.`;
+    const user = `${contextParts.filter(Boolean).join('\n\n')}\n\nЗапусти увлекательную, небанальную историю вокруг ${digest.charName}: придумай живого первого контакта с настоящим именем/позывным, его досье и скрытый мотив, цель главы, интригующую первую улику, 2–3 живых сообщения от 1-го лица (и опционально второго персонажа истории в secondary_npc).`;
     return [
-        { role: 'system', content: STORY_RULES },
+        { role: 'system', content: `${STORY_RULES}\n\n${storyReplyChoicesRule(suggestReplies)}` },
         { role: 'user', content: user },
     ];
 }
@@ -659,16 +704,23 @@ function formatNpcMsgForPrompt(m, userName, npcName) {
 export function buildNpcReplyPrompt(story, npc, digest, userText, forward = null) {
     const npcHistory = (npc.messages || []).slice(-16).map(m => formatNpcMsgForPrompt(m, digest.userName, npc.name)).join('\n');
     const clues = (story.clues || []).map(c => `- ${c.text}`).join('\n');
-    const tasksText = (story.tasks || []).map(t => `- [${t.done ? 'x' : ' '}] ${t.text}`).join('\n');
+    const tasksText = (story.tasks || []).map(task => {
+        const label = npc.knowsMainChat ? `${task.id}: ${task.text}` : task.text;
+        return `- [${task.done ? 'x' : ' '}] ${label}`;
+    }).join('\n');
     // Строгая изоляция: главный чат даём ТОЛЬКО если сюжет прямо дал НПС к нему доступ (например прослушка).
     const mainTail = npc.knowsMainChat ? digest.recentMain.slice(-5).join('\n') : '';
     const g = genreMeta(story.genre);
     const fwdNow = forward?.text
         ? `[Игрок переслал сообщение от ${forward.from}${forward.role ? ` (${forward.role})` : ''}: «${forward.text}»]\n`
         : '';
+    const storyUpdate = npc.knowsMainChat
+        ? 'Свободный текст оставь в личной переписке. Общий сюжет обновляй только существующими ID выполненных заданий в "completed_task_ids", номером главы, напряжением, статусами и флагами.'
+        : 'Отметь выполненные задания, обнови наводку/главу/статус.';
 
     const user = [
         `Жанр: ${g.name}. Сюжет: "${story.title}" (Глава ${story.chapter}${story.chapterTitle ? ` «${story.chapterTitle}»` : ''}, напряжение ${story.tension}/100).`,
+        g.tone,
         `Режим последствий (риск гибели и блокировок): ${story.lethalMode ? 'ВКЛЮЧЁН — безрассудные шаги могут привести к гибели игрока или блокировке' : 'выключен (мягкий)'}.`,
         story.hook ? `Завязка: ${story.hook}` : '',
         story.objective ? `Текущая цель главы: ${story.objective}` : '',
@@ -678,18 +730,18 @@ export function buildNpcReplyPrompt(story, npc, digest, userText, forward = null
         story.twists?.length ? `Прописанные автором повороты сюжета:\n${story.twists.map(t => `- ${t}`).join('\n')}` : '',
         story.endings?.length ? `Возможные развязки/финалы:\n${story.endings.map(e => `- ${e}`).join('\n')}` : '',
         clues ? `Известные улики:\n${clues}` : '',
-        mainTail ? `Особый контекст (доступ НПС к переписке с ${digest.charName}):\n${mainTail}` : '',
+        mainTail ? `Особый контекст для личного ответа (доступ НПС к переписке с ${digest.charName}). Не переноси этот фрагмент в общие поля сюжета.\n${mainTail}` : '',
         `Ты играешь за НПС: ${npc.name} (${npc.role}). Статус контакта: ${npc.state}${npc.stateReason ? ` (${npc.stateReason})` : ''}. Готовность говорить: ${npc.willingness || 'normal'}.`,
         npc.speechStyle ? `Манера письма этого НПС: ${npc.speechStyle}` : '',
         npc.bio ? `Досье: ${npc.bio}` : '',
         npc.secret ? `Твоя скрытая мотивация / тайна: ${npc.secret}` : '',
         npcHistory ? `Ваша личная переписка с ${npc.name}:\n${npcHistory}` : '',
         `Новое сообщение игрока (${digest.userName}): ${fwdNow}${userText}`,
-        `Ответь от лица ${npc.name} 1–5 живыми сообщениями от 1-го лица (в манере ${npc.name}, со словечками/матом если уместно и опечатками при стрессе при tension=${story.tension}/100) — или поставь "no_reply": true, если ${npc.name} демонстративно игнорирует. Отметь выполненные задания, обнови наводку/главу/статус и предложи 2–3 варианта ответа.`,
+        `Ответь от лица ${npc.name} 1–5 живыми сообщениями от 1-го лица (в манере ${npc.name}, со словечками/матом если уместно и опечатками при стрессе при tension=${story.tension}/100) — или поставь "no_reply": true, если ${npc.name} демонстративно игнорирует. ${storyUpdate}`,
     ].filter(Boolean).join('\n\n');
 
     return [
-        { role: 'system', content: NPC_REPLY_RULES },
+        { role: 'system', content: `${NPC_REPLY_RULES}\n\n${storyReplyChoicesRule(story.suggestReplies !== false)}` },
         { role: 'user', content: user },
     ];
 }
@@ -699,14 +751,13 @@ export function buildStoryEventPrompt(story, digest, reason = 'mid_chat') {
     const existingNpcs = (story.npcs || []).map(n => `- ${n.name} (id: ${n.id}, ${n.role}, статус: ${n.state}, настрой: ${n.willingness || 'normal'}${n.speechStyle ? `, стиль речи: ${n.speechStyle}` : ''}${n.bio ? `, ${n.bio}` : ''}${n.secret ? ` | тайна: ${n.secret}` : ''})`).join('\n');
     const clues = (story.clues || []).map(c => `- ${c.text}`).join('\n');
     const tasksText = (story.tasks || []).map(t => `- [${t.done ? 'x' : ' '}] ${t.text}`).join('\n');
-    const hasListener = (story.npcs || []).some(n => n.knowsMainChat);
-    const mainTail = hasListener ? digest.recentMain.slice(-5).join('\n') : '';
     const reasonText = reason === 'silence'
         ? `Игрок давно не отвечает. Живой контакт истории делает осмысленный сюжетный шаг: присылает новую зацепку, срочную деталь или звонок.`
         : `Пришло время нового сюжетного поворота! Развей конфликт по плану Мастера: обнови главу/задания, раскрой новую улику, измени статус контакта или выведи на связь нового живого участника (и не пиши от погибших/заблокированных НПС, кроме случая смены контакта).`;
 
     const user = [
         `Жанр: ${g.name}. Сюжет: "${story.title || digest.charName}" (Глава ${story.chapter}${story.chapterTitle ? ` «${story.chapterTitle}»` : ''}, напряжение ${story.tension}/100).`,
+        g.tone,
         `Режим последствий: ${story.lethalMode ? 'ВКЛЮЧЁН' : 'выключен'}.`,
         story.hook ? `Завязка: ${story.hook}` : '',
         story.objective ? `Текущая цель главы: ${story.objective}` : '',
@@ -714,28 +765,27 @@ export function buildStoryEventPrompt(story, digest, reason = 'mid_chat') {
         story.gmNotes ? `План Мастера: ${story.gmNotes}` : '',
         story.twists?.length ? `Прописанные автором повороты сюжета:\n${story.twists.map(t => `- ${t}`).join('\n')}` : '',
         story.endings?.length ? `Возможные развязки/финалы:\n${story.endings.map(e => `- ${e}`).join('\n')}` : '',
+        !story.scenarioId && customEndingGoal(story.customEnding),
         clues ? `Улики:\n${clues}` : '',
         existingNpcs ? `Персонажи истории:\n${existingNpcs}` : '',
-        mainTail ? `Особый канал (доступ к чату с ${digest.charName}):\n${mainTail}` : '',
         `СОБЫТИЕ: ${reasonText}`,
     ].filter(Boolean).join('\n\n');
 
     return [
-        { role: 'system', content: STORY_RULES },
+        { role: 'system', content: `${STORY_RULES}\n\n${storyReplyChoicesRule(story.suggestReplies !== false)}` },
         { role: 'user', content: user },
     ];
 }
 
 export function parseStoryPacket(raw, fallbackNpcName = 'Контакт', { allowMainChatGrant = true } = {}) {
-    const text = typeof raw === 'string' && raw.length <= MAX_MODEL_PACKET_LENGTH ? raw : '';
-    const recovered = stripLeadingThoughts(text);
-    const json = extractJson(text) || salvageStoryFields(recovered);
+    const text = typeof raw === 'string' && raw.length <= MAX_MODEL_PACKET_LENGTH ? stripServiceBlocks(raw) : '';
+    const json = parseJsonObject(text) || salvageStoryFields(text);
     const npcRaw = isRecord(json?.npc) ? json.npc : {};
     const npcName = readText(npcRaw.name) || readText(json?.npc_name) || fallbackNpcName;
     const rawId = (readText(npcRaw.id) || npcName).toLowerCase().replace(/[^a-zа-яё0-9_]+/gi, '_');
     let messages = [];
-    if (!json && !looksLikeJson(recovered)) {
-        messages = recovered.split(/\n{2,}/);
+    if (!json && !looksLikeJson(text)) {
+        messages = text.split(/\n{2,}/);
     } else if (Array.isArray(json?.messages)) {
         messages = json.messages.map(message => typeof message === 'string' ? message : readText(message?.text));
     } else if (readText(json?.message)) {
@@ -772,6 +822,7 @@ export function parseStoryPacket(raw, fallbackNpcName = 'Контакт', { allo
         nextHint: readText(json?.next_hint),
         tasks: readTextList(json?.tasks),
         completedTasks: readTextList(json?.completed_tasks),
+        completedTaskIds: readTextList(json?.completed_task_ids),
         newTasks: readTextList(json?.new_tasks),
         gmNotes: readText(json?.gm_notes),
         newClues: readTextList(json?.new_clues),
@@ -797,16 +848,33 @@ export function parseStoryPacket(raw, fallbackNpcName = 'Контакт', { allo
         },
         secondaryNpc,
         messages: cleanedMessages,
-        choices: readTextList(json?.choices).slice(0, 4),
+        choices: normalizeReplyChoices(json?.choices),
     };
 }
 
 let seq = 1;
 const uid = (prefix = 'id') => `${prefix}_${Date.now().toString(36)}_${(seq++).toString(36)}`;
 
-export function applyStoryPacket(story, packet, { markUnread = true, activeNpcId = null } = {}) {
+function privateNpcReply(packet) {
+    const { id, name, willingness } = packet.npc;
+    return {
+        npc: { id, name, willingness },
+        chapter: packet.chapter,
+        tension: packet.tension,
+        npcState: packet.npcState,
+        playerDead: packet.playerDead,
+        completedTaskIds: packet.completedTaskIds,
+        noReply: packet.noReply,
+        ignoredReason: packet.ignoredReason,
+        messages: packet.messages,
+        choices: packet.choices,
+    };
+}
+
+export function applyStoryPacket(story, packet, { markUnread = true, activeNpcId = null, privateReply = false } = {}) {
     const next = normalizeStory(story, story?.avatar, story?.charName);
     if (next.playerDead) return { story: next, npc: null, added: [], taskCompleted: false };
+    if (privateReply) packet = privateNpcReply(packet);
     next.mode = 'story';
     if (packet.title) next.title = packet.title;
     if (packet.hook) next.hook = packet.hook;
@@ -820,6 +888,12 @@ export function applyStoryPacket(story, packet, { markUnread = true, activeNpcId
     let taskCompleted = false;
     if (Array.isArray(packet.tasks) && packet.tasks.length && !next.tasks.length) {
         next.tasks = packet.tasks.map(text => ({ id: uid('task'), text, done: false }));
+    }
+    const completedTaskIds = new Set(packet.completedTaskIds);
+    for (const task of next.tasks) {
+        if (task.done || !completedTaskIds.has(task.id)) continue;
+        task.done = true;
+        taskCompleted = true;
     }
     for (const doneText of packet.completedTasks || []) {
         const needle = doneText.toLowerCase();
@@ -863,7 +937,6 @@ export function applyStoryPacket(story, packet, { markUnread = true, activeNpcId
             status: packet.npc.status,
             unread: 0,
             messages: [],
-            choices: [],
         }, next.npcs.length);
         next.npcs.push(npc);
     } else {
@@ -903,7 +976,6 @@ export function applyStoryPacket(story, packet, { markUnread = true, activeNpcId
                 status: sn.status,
                 unread: 0,
                 messages: [],
-                choices: [],
             }, next.npcs.length);
             if (addedSec) next.npcs.push(addedSec);
         }
@@ -912,11 +984,16 @@ export function applyStoryPacket(story, packet, { markUnread = true, activeNpcId
     if (next.lethalMode && packet.playerDead) {
         next.playerDead = true;
         next.deathTitle = packet.deathTitle || 'ВЫ ПОГИБЛИ';
-        next.deathReason = packet.deathReason || packet.messages?.at(-1) || 'Неосторожный шаг оборвал вашу историю.';
+        const reason = privateReply ? '' : packet.deathReason || packet.messages?.at(-1);
+        next.deathReason = reason || 'Неосторожный шаг оборвал вашу историю.';
     }
 
     const added = [];
     const now = Date.now();
+    if (packet.noReply || packet.messages?.length) {
+        const previousMessage = npc.messages.at(-1);
+        if (previousMessage) delete previousMessage.choices;
+    }
     if (packet.noReply) {
         npc.lastIgnored = true;
         npc.ignoredReason = packet.ignoredReason || 'Прочитано · не отвечает в чате';
@@ -936,7 +1013,10 @@ export function applyStoryPacket(story, packet, { markUnread = true, activeNpcId
         added.push(msg);
     });
 
-    if (packet.choices?.length) npc.choices = packet.choices;
+    if (next.suggestReplies && !packet.noReply && !npcMessageBlockReason(next, npc) && added.length) {
+        const choices = normalizeReplyChoices(packet.choices);
+        if (choices.length) added.at(-1).choices = choices;
+    }
     if (markUnread && activeNpcId !== npc.id && added.length) {
         npc.unread += added.length;
     }
@@ -977,8 +1057,9 @@ export function appendUserNpcMessage(story, npcId, userName, text, forward = nul
         }),
         ts: Date.now(),
     };
+    const previousMessage = npc.messages.at(-1);
+    if (previousMessage) delete previousMessage.choices;
     npc.messages.push(message);
-    npc.choices = [];
     npc.unread = 0;
     next.updatedAt = Date.now();
     return { story: next, npc, message };
@@ -998,7 +1079,6 @@ export function clearNpcMessages(story, npcId) {
     const npc = next.npcs.find(n => n.id === npcId);
     if (!npc) return next;
     npc.messages = [];
-    npc.choices = [];
     npc.unread = 0;
     next.updatedAt = Date.now();
     return next;
@@ -1041,6 +1121,7 @@ export function restoreCheckpoint(story, checkpointId = null) {
     if (!target || !target.snapshot) return null;
     const restored = normalizeStory({
         ...target.snapshot,
+        restorationId: uid('restore'),
         playerDead: false,
         deathTitle: '',
         deathReason: '',
@@ -1127,8 +1208,8 @@ export function buildCallTurnPrompt({
 
 /** Парсит JSON ответа телефонного звонка с фолбэком на чистый текст. */
 export function parseCallPacket(raw, speakerName = '') {
-    const text = typeof raw === 'string' && raw.length <= MAX_MODEL_PACKET_LENGTH ? stripLeadingThoughts(raw) : '';
-    const obj = extractJson(text);
+    const text = typeof raw === 'string' && raw.length <= MAX_MODEL_PACKET_LENGTH ? stripServiceBlocks(raw) : '';
+    const obj = parseJsonObject(text);
     const cleanSpeech = (text) => cleanNpcMessage(
         String(text || '').replace(/\*[^*]{1,90}\*/g, ' ').replace(/\s+/g, ' ').trim(),
         speakerName,

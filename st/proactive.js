@@ -281,10 +281,10 @@ async function requestProactive(conv, history, plan, { plannedSettings, manual =
                     requestStarted = true;
                     if (historical) missedRanges.delete(avatar);
                 },
-                async save(conversation, batch, { reconciliationId }) {
+                async save(conversation, batch, { reconciliationId, choices }) {
                     if (!await revalidateSettings()) return null;
                     return conversation.appendProactive(batch, history.token, attempt.id,
-                        state => datesFor(state, Date.now()), reconciliationId);
+                        state => datesFor(state, Date.now()), reconciliationId, choices);
                 },
             });
             if (!saved) return requestStarted ? 'discarded' : 'deferred';

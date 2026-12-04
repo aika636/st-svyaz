@@ -14,6 +14,19 @@ import { fileIsOpenInTavern } from './chat-guard.js';
 const HISTORY_HASH_OFFSET = 2166136261;
 const HISTORY_HASH_PRIME = 16777619;
 
+function addReplyChoices(messages, choices) {
+    if (!choices?.length || !messages.length || messages.at(-1).is_user) return;
+    const last = messages.at(-1);
+    messages[messages.length - 1] = { ...last, extra: { ...last.extra, svyazChoices: choices } };
+}
+
+function withoutReplyChoices(message) {
+    if (!message?.extra || !Object.hasOwn(message.extra, 'svyazChoices')) return message;
+    const extra = { ...message.extra };
+    delete extra.svyazChoices;
+    return { ...message, extra };
+}
+
 const conversations = new Map();
 const draftsByAvatar = new Map();
 const openingByAvatar = new Map();
@@ -142,7 +155,13 @@ function conversationFor(avatar, file, chat) {
         checkActiveFile();
         const change = prepare();
         if (!change) return false;
-        const { header: nextHeader = header, messages: nextMessages = messages } = change;
+        const { header: nextHeader = header, messages: prepared = messages } = change;
+        let nextMessages = prepared;
+        if (prepared !== messages && prepared.some(message => message?.extra?.svyazChoices)) {
+            const lastIndex = prepared.findLastIndex(message => message && !message.is_system);
+            nextMessages = prepared.map((message, index) =>
+                index === lastIndex && !message.is_user ? message : withoutReplyChoices(message));
+        }
         await post('/api/chats/save', {
             avatar_url: avatar, file_name: file, chat: [nextHeader, ...nextMessages], force: true,
         }, onUncertain);
@@ -157,7 +176,7 @@ function conversationFor(avatar, file, chat) {
         return toViews(messages, location.origin);
     }
 
-    function save({ replyTo, positionalTarget, retryId, photoEntry, reconciliationId } = {}) {
+    function save({ replyTo, positionalTarget, retryId, photoEntry, reconciliationId, choices } = {}) {
         return withWriteLock(avatar, async () => {
             checkActiveFile();
             const pending = unsaved;
@@ -178,7 +197,9 @@ function conversationFor(avatar, file, chat) {
                 ? unsaved.filter(entry => !entry.uncertain && !entry.prepareImage)
                 : unsaved.filter(entry => messageId(entry.message) === retryId);
             if (writable.length) {
-                const nextMessages = [...messages, ...writable.map(entry => entry.message)];
+                const batch = writable.map(entry => entry.message);
+                addReplyChoices(batch, choices);
+                const nextMessages = [...messages, ...batch];
                 const persona = writable.findLast(entry => entry.message.is_user && entry.persona)?.persona;
                 const nextMood = reconciliationId && writable.some(entry => !entry.message.is_user)
                     ? moodAfterReply(reconciliationId) : undefined;
@@ -190,12 +211,14 @@ function conversationFor(avatar, file, chat) {
                 await writeFile(() => ({ header: nextHeader, messages: nextMessages }), { onUncertain });
                 const written = new Set(writable);
                 unsaved = unsaved.filter(entry => !written.has(entry));
-                messageWritten(avatar);
             }
             const remaining = new Set(unsaved);
-            const ids = new Set(messages.map(messageId));
-            return pending.filter(entry => !remaining.has(entry) && ids.has(messageId(entry.message)))
+            const recorded = new Map(messages.map(message => [messageId(message), message]));
+            const confirmedIds = pending.filter(entry => !remaining.has(entry) && recorded.has(messageId(entry.message)))
                 .map(entry => messageId(entry.message));
+            const confirmedMessages = confirmedIds.map(id => recorded.get(id));
+            if (writable.length) messageWritten(avatar);
+            return { confirmedIds, confirmedMessages };
         });
     }
 
@@ -268,7 +291,7 @@ function conversationFor(avatar, file, chat) {
     }
 
     function append(messageOrPrepare, { retryOnFailure = true, replyTo, positionalTarget, imageFile, upload,
-        persona, reconciliationId } = {}) {
+        persona, reconciliationId, choices } = {}) {
         return enqueue(async () => {
             const prepared = typeof messageOrPrepare === 'function' ? await messageOrPrepare() : messageOrPrepare;
             const isBatch = Array.isArray(prepared);
@@ -289,15 +312,17 @@ function conversationFor(avatar, file, chat) {
             }
             try {
                 if (imageFile) await prepareImage(entries[0]);
-                const confirmedIds = await save({ replyTo, positionalTarget, photoEntry, reconciliationId });
-                if (!confirmedIds) {
+                const saved = await save({ replyTo, positionalTarget, photoEntry, reconciliationId, choices });
+                if (!saved) {
                     removeBatch();
                     return null;
                 }
-                const writtenBatch = batch.filter(message => confirmedIds.includes(messageId(message)));
+                const { confirmedIds, confirmedMessages } = saved;
+                const batchIds = new Set(batch.map(messageId));
+                const writtenBatch = confirmedMessages.filter(message => batchIds.has(messageId(message)));
                 if (!writtenBatch.length && photoEntry) return { views: views(), photoSkipped: true };
                 return isBatch ? { messages: writtenBatch, confirmedIds, views: views() }
-                    : { message: entries[0].message, confirmedIds, views: views() };
+                    : { message: writtenBatch[0] ?? entries[0].message, confirmedIds, views: views() };
             } catch (error) {
                 if (!retryOnFailure) removeBatch();
                 throw error;
@@ -374,7 +399,7 @@ function conversationFor(avatar, file, chat) {
         });
     }
 
-    function appendProactive(batch, token, attemptId, sendDates, reconciliationId) {
+    function appendProactive(batch, token, attemptId, sendDates, reconciliationId, choices) {
         return withFreshFile(async () => {
             const photo = batch.find(message => photoOf(message)?.state === 'pending');
             const allowed = photo && !await canReservePhoto(messageId(photo))
@@ -394,6 +419,7 @@ function conversationFor(avatar, file, chat) {
                             extra: { ...message.extra, svyazProactiveDeliveredAt: deliveredAt },
                         }),
                     }));
+                    addReplyChoices(written, choices);
                     const nextMood = moodAfterReply(reconciliationId);
                     return { messages: [...messages, ...written], header: nextMood ? svyazHeader({ mood: nextMood }) : header };
                 }, { requireIdle: true });
@@ -403,8 +429,10 @@ function conversationFor(avatar, file, chat) {
                 const freshIds = new Set(messages.map(messageId));
                 if (!written.every(message => freshIds.has(messageId(message)))) throw error;
             }
+            const writtenIds = new Set(written.map(messageId));
+            const recorded = messages.filter(message => writtenIds.has(messageId(message)));
             messageWritten(avatar);
-            return { messages: written, views: views() };
+            return { messages: recorded, views: views() };
         });
     }
 
@@ -438,7 +466,8 @@ function conversationFor(avatar, file, chat) {
         if (!id) return;
         const matches = messages.filter(message => messageId(message) === id);
         const [current] = matches;
-        if (matches.length === 1 && JSON.stringify(current) === JSON.stringify(expected)) return current;
+        if (matches.length === 1
+            && JSON.stringify(withoutReplyChoices(current)) === JSON.stringify(withoutReplyChoices(expected))) return current;
     }
 
     function unchangedEmptyPhoto(expected) {
@@ -694,7 +723,8 @@ function conversationFor(avatar, file, chat) {
         return enqueue(async () => {
             const entry = unsaved.find(entry => messageId(entry.message) === id);
             if (entry?.prepareImage) await prepareImage(entry);
-            return { confirmedIds: await save({ retryId: id }), views: views() };
+            const { confirmedIds } = await save({ retryId: id });
+            return { confirmedIds, views: views() };
         });
     }
 

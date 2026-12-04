@@ -110,7 +110,7 @@ function goBack() {
     try { history.back(); } catch { onBack(); }
 }
 
-// opts: { name, avatarUrl, views, enterSends, container, themeId, colorMode, animations, onBack(), onCloseApp(), onSend(draft, api), onRetry(id, api), onRetryOutgoing(id, api), onRetryPhoto(id, api), onRetryVoice(id, api), onClose() }
+// opts: { thread, name, avatarUrl, views, enterSends, container, themeId, colorMode, animations, onBack(), onCloseApp(), onSend(draft, api), onRetry(id, api), onRetryOutgoing(id, api), onRetryPhoto(id, api), onRetryVoice(id, api), onClose() }
 // onSpeak(view) возвращает проверенный URL аудио. onSpeakError(error, message) показывает ошибку.
 // draft: { text, file }. Возвращает api экрана; повторный вызов закрывает предыдущий экран.
 export function openScreen(opts) {
@@ -289,8 +289,7 @@ export function openScreen(opts) {
     const emojiPanel = el('div', 'svz-emoji-panel'); emojiPanel.hidden = true;
     for (const emoji of EMOJI) emojiPanel.append(button('svz-emoji', emoji, emoji));
 
-    const choicesBar = el('div', 'svz-choices-bar');
-    choicesBar.hidden = true;
+    const choicesBar = el('div', 'svz-choices-bar', { role: 'group', 'aria-label': 'Варианты ответа' });
 
     const composer = el('footer', 'svz-composer');
     const preview = el('div', 'svz-attach-preview'); preview.hidden = true;
@@ -337,7 +336,7 @@ export function openScreen(opts) {
 
     const body = el('div', 'svz-body');
     body.append(fxLayer, feed, jump);
-    root.append(deviceSlot, header, contactBanner, body, typing, choicesBar, composer, photoViewer);
+    root.append(deviceSlot, header, contactBanner, body, typing, composer, photoViewer);
     feed.append(empty);
 
     let customStatus = opts.subtitle ? String(opts.subtitle).trim() : null;
@@ -357,18 +356,33 @@ export function openScreen(opts) {
         if (themeUpdateSeq) updatePresence(meta.id);
     }
 
-    function setChoices(choices) {
-        const list = Array.isArray(choices) ? choices.map(c => String(c || '').trim()).filter(Boolean) : [];
+    let choicesEnabled = Boolean(opts.choicesEnabled);
+    let savedChoiceMessage = opts.savedChoiceMessage;
+    function refreshChoices() {
+        const last = displayed.at(-1);
+        const saved = savedChoiceMessage === undefined ? last?.view : savedChoiceMessage;
+        const choices = choicesEnabled && lockedBar.hidden && last && !last.view.isUser && saved?.id === last.view.id
+            ? saved.choices : null;
+        if (!choices?.length) {
+            choicesBar.remove();
+            return;
+        }
+        if (choicesBar.previousElementSibling === last.element && choices.length === choicesBar.children.length
+            && choices.every((text, index) => text === choicesBar.children[index].textContent)) return;
         choicesBar.replaceChildren();
-        choicesBar.hidden = !list.length;
-        for (const text of list) {
+        for (const text of choices) {
             const btn = button('svz-choice-chip', text, text);
-            btn.addEventListener('click', () => {
-                setChoices([]);
-                opts.onChoice?.(text, api);
-            });
+            btn.addEventListener('click', () => sendDraft({ text }));
             choicesBar.append(btn);
         }
+        last.element.after(choicesBar);
+    }
+
+    function setChoicesEnabled(enabled, savedMessage) {
+        if (choicesEnabled === enabled && savedChoiceMessage === savedMessage) return;
+        choicesEnabled = enabled;
+        savedChoiceMessage = savedMessage;
+        refreshChoices();
         keepFeedPosition();
     }
     const byId = new Map();
@@ -968,6 +982,7 @@ export function openScreen(opts) {
         displayed.push(row);
         appendRow(row);
         setState(view.id, state);
+        refreshChoices();
         if (live) {
             keepFeedPosition();
             if (!view.isUser) updatePresence();
@@ -987,7 +1002,7 @@ export function openScreen(opts) {
                 || view.fileNames?.length || row.view.fileNames?.length;
             if (hasMediaState && !sameMessageView(row.view, view)) ordered.push(messageRow(view));
             else {
-                if (row.speak) row.view = view;
+                row.view = view;
                 ordered.push(row);
             }
         }
@@ -999,7 +1014,10 @@ export function openScreen(opts) {
             if (row.state === 'pending' || row.state === 'failed') ordered.push(row);
             else byId.delete(String(row.view.id));
         }
-        if (ordered.length === displayed.length && ordered.every((row, index) => row === displayed[index])) return;
+        if (ordered.length === displayed.length && ordered.every((row, index) => row === displayed[index])) {
+            refreshChoices();
+            return;
+        }
 
         const scrollTop = feed.scrollTop;
         displayed = ordered;
@@ -1009,6 +1027,7 @@ export function openScreen(opts) {
         empty.hidden = displayed.length > 0;
         for (const row of displayed) appendRow(row);
         placeRetry();
+        refreshChoices();
         if (!followsEnd) feed.scrollTop = scrollTop;
         keepFeedPosition();
         updatePresence();
@@ -1068,12 +1087,17 @@ export function openScreen(opts) {
         attached = null; attachedUrl = null; file.value = '';
         previewImg.removeAttribute('src'); preview.hidden = true;
     }
+    function sendDraft(draft) {
+        choicesBar.remove();
+        try { opts.onSend?.(draft, api); } catch (e) { console.error('[Svyaz]', e); }
+    }
+
     function submit() {
         const text = input.value.trim();
         if (!text && !attached) return;
         const draft = { text, file: attached, previewUrl: attachedUrl };
         input.value = ''; fit(); clearAttach(); emojiPanel.hidden = true;
-        try { opts.onSend?.(draft, api); } catch (e) { console.error('[Svyaz]', e); }
+        sendDraft(draft);
         input.focus({ preventScroll: true });
     }
     const coarse = () => { try { return matchMedia('(pointer: coarse)').matches; } catch { return false; } };
@@ -1184,12 +1208,10 @@ export function openScreen(opts) {
         recTextInp.value = '';
         recorder = null;
         recChunks = [];
-        try {
-            opts.onSend?.({
-                text,
-                voice: { text, blob, previewUrl, ext: blob?.type?.includes('ogg') ? 'ogg' : 'webm' },
-            }, api);
-        } catch (e) { console.error('[Svyaz]', e); }
+        sendDraft({
+            text,
+            voice: { text, blob, previewUrl, ext: blob?.type?.includes('ogg') ? 'ogg' : 'webm' },
+        });
     });
     emojiBtn.addEventListener('click', () => { emojiPanel.hidden = !emojiPanel.hidden; });
     emojiPanel.addEventListener('click', e => {
@@ -1296,6 +1318,7 @@ export function openScreen(opts) {
         row.element.remove();
         empty.hidden = displayed.length > 0;
         if (retryAfter === id) setRetry();
+        refreshChoices();
         keepFeedPosition();
     }
 
@@ -1309,7 +1332,6 @@ export function openScreen(opts) {
         feed.replaceChildren(empty);
         empty.hidden = false;
         setRetry();
-        setChoices([]);
         updatePresence();
     }
 
@@ -1341,26 +1363,26 @@ export function openScreen(opts) {
             lockedBar.hidden = true;
             lockedBar.textContent = '';
             row.hidden = !recBar.hidden;
+            refreshChoices();
             return;
         }
         stopRecorder(true);
-        choicesBar.hidden = true;
         row.hidden = true;
         lockedBar.textContent = msg;
         lockedBar.hidden = false;
+        refreshChoices();
         keepFeedPosition();
     }
 
     const hasMessage = id => byId.has(String(id));
     const api = {
-        el: root, addMessage, hasMessage, syncMessages, removeMessage, clearMessages,
+        el: root, thread: opts.thread, addMessage, hasMessage, syncMessages, removeMessage, clearMessages,
         setState, setRead, setReplyPlaying, setTyping, setRetry,
-        setChoices, setStatus, setContactBanner, setInputLocked, showRelToast, scrollToEnd, close, setMood, setSpeakAvailable,
+        setChoicesEnabled, setStatus, setContactBanner, setInputLocked, showRelToast, scrollToEnd, close, setMood, setSpeakAvailable,
         signal: lifetime.signal, isOpen: () => !closed,
     };
     current = api;
     for (const view of opts.views ?? []) addMessage(view, view.state);
-    if (opts.choices?.length) setChoices(opts.choices);
     if (opts.contactBanner) setContactBanner(opts.contactBanner);
     if (opts.inputLockedReason) setInputLocked(opts.inputLockedReason);
     themeUpdateSeq = true;

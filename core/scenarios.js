@@ -1,5 +1,6 @@
 // Авторские и пользовательские сюжетные сценарии: схема, встроенные истории, импорт/экспорт JSON и сборка сюжета.
 import { emptyStory, createCheckpoint, genreMeta } from './story.js';
+import { normalizeReplyChoices } from './reply-choices.js';
 
 export const SCENARIO_SCHEMA_VERSION = 1;
 
@@ -294,6 +295,8 @@ export function buildStoryFromScenario(scenarioRaw, avatar = '', charName = '') 
             text,
             ts: now + idx * 40 + mi * 15,
         }));
+        const choices = normalizeReplyChoices(ch.openingChoices);
+        if (msgs.length && choices.length) msgs.at(-1).choices = choices;
         return {
             id: ch.id,
             name: ch.name,
@@ -310,7 +313,6 @@ export function buildStoryFromScenario(scenarioRaw, avatar = '', charName = '') 
             color: ch.color || NPC_COLORS[idx % NPC_COLORS.length],
             status: ch.status || 'в сети',
             unread: idx === 0 ? msgs.length : 0,
-            choices: ch.openingChoices || [],
             messages: msgs,
         };
     });

@@ -1318,17 +1318,18 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
 .svz-character-open.menu_button[hidden],
 #form_create:not([actiontype="editcharacter"]) .svz-character-open { display: none; }
 
-/* Кнопки быстрого выбора ответа для НПС */
 .svz-choices-bar {
+    flex: 0 0 auto;
+    min-width: 0;
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-    padding: 8px 12px 4px;
-    background: var(--svz-surface);
-    border-top: 1px solid var(--svz-border);
+    padding: 2px 0 6px;
 }
 .svz-screen .svz-choice-chip {
-    min-height: 32px;
+    min-width: 44px;
+    min-height: 44px;
+    max-width: 100%;
     padding: 6px 12px;
     border-radius: 12px;
     border: 1px solid var(--svz-border);
@@ -1337,6 +1338,8 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
     font-size: 12.5px;
     font-weight: 600;
     text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 .svz-screen .svz-choice-chip:hover { border-color: var(--svz-accent); color: var(--svz-accent); }
 
@@ -2293,6 +2296,9 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
     align-items: center;
     justify-content: center;
     padding: 20px;
+}
+body:has(.svz-call-overlay, .svz-death-overlay:not([hidden])) :is(#toast-container, .svz-rel-toast, .svz-notify-banner) {
+    display: none !important;
 }
 .svz-death-card {
     width: min(440px, 100%);

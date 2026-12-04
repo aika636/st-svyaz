@@ -2,6 +2,7 @@ import { formatTime } from './time.js';
 import { DEFAULTS } from './settings.js';
 import { voiceHistoryText } from './voice.js';
 import { summaryText } from './memory.js';
+import { REPLY_CHOICES_RULE } from './reply-choices.js';
 
 const HOUR_MS = 60 * 60 * 1000;
 const HOURS_PER_DAY = 24;
@@ -101,7 +102,7 @@ function appendContent(messages, role, text, images) {
 export function buildPrompt({ card = {}, userName, persona, history = [], now = Date.now(),
     extra = '', historyLimit = DEFAULTS.historyLength, historyWindow = recentHistory(history, historyLimit),
     summary, mood, relationship, imageMode = DEFAULTS.imageMode, inlineImages, characterPhotos = false, photoStyle = 'tags',
-    characterVoice = false, proactive }) {
+    characterVoice = false, proactive, suggestReplies = false }) {
     const date = new Date(now);
     const today = date.toLocaleDateString('ru-RU', { ...DATE_OPTIONS, weekday: 'long' });
     const system = [
@@ -121,6 +122,7 @@ export function buildPrompt({ card = {}, userName, persona, history = [], now = 
             'Не используй имена реальных людей и не добавляй текст на картинку. Бери внешность персонажа из карточки, не придумывай дополнительных черт.',
         ].join('\n'),
         characterVoice && VOICE_RULE,
+        suggestReplies && `${REPLY_CHOICES_RULE} Когда есть варианты, верни один JSON-объект без Markdown: {"messages":["реплика персонажа"],"choices":["ответ игрока","другой ответ"]}. Каждая реплика — отдельная строка массива, теги фото и голоса остаются внутри реплик. Без вариантов отвечай обычным текстом.`,
         field('Что было раньше', summaryText(summary?.text)),
         `Сейчас ${today}, ${formatTime(date)} (${dayPeriod(date)}).`,
         extra.trim(),
