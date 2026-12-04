@@ -136,19 +136,27 @@ export function hasProactiveAttempt(ledger, opportunity, now) {
     return marker?.opportunity === opportunity && marker?.day === dayKey(now);
 }
 
-export function debitProactive(ledger, { id, day, now, limit, opportunity, manual }) {
+export function debitProactive(ledger, { id, day, now, limit, opportunity, manual, storyEvent = false }) {
     const firstDay = dayKey(oldestSpentDay(now));
-    const seen = hasProactiveAttempt(ledger, opportunity, now);
+    const seen = !storyEvent && hasProactiveAttempt(ledger, opportunity, now);
     if (day < firstDay || (seen && !manual)) return null;
     const spent = recentProactiveSpend(ledger, now);
     const count = spent[day] ?? 0;
     if (count >= limit) return null;
     spent[day] = count + 1;
-    return {
-        spent,
-        attempt: { id, day, at: now },
-        automatic: seen ? attemptMarker(ledger) : { id, day: dayKey(now), opportunity },
-    };
+    const attempt = { id, day, at: now };
+    const automatic = attemptMarker(ledger);
+    if (storyEvent) {
+        return {
+            ...ledger,
+            spent,
+            attempt: { ...attempt, previousStoryEventAt: ledger.storyEventAt ?? 0 },
+            ...(automatic && { automatic }),
+            storyEventAt: now,
+        };
+    }
+    return { ...ledger, spent, attempt,
+        automatic: seen ? automatic : { id, day: dayKey(now), opportunity } };
 }
 
 export function refundProactive(ledger, id) {
@@ -158,6 +166,8 @@ export function refundProactive(ledger, id) {
     const count = spent[attempt.day];
     if (count > 1) spent[attempt.day] = count - 1;
     else delete spent[attempt.day];
+    if (attempt.previousStoryEventAt) remaining.storyEventAt = attempt.previousStoryEventAt;
+    else if (Object.hasOwn(attempt, 'previousStoryEventAt')) delete remaining.storyEventAt;
     return { ...remaining, spent, ...(automatic && automatic.id !== id && { automatic }) };
 }
 

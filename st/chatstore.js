@@ -302,10 +302,10 @@ function conversationFor(avatar, file, chat) {
         }));
     }
 
-    function proactiveState() {
-        if (!hasFile) return null;
+    function proactiveState({ allowEmpty = false } = {}) {
+        if (!allowEmpty && !hasFile) return null;
         const chat = messages.filter(message => !message.is_system);
-        if (!chat.length) return null;
+        if (!allowEmpty && !chat.length) return null;
         const token = JSON.stringify(chat.map(message => [Boolean(message.is_user), messageId(message)
             ?? [message.send_date, message.mes, message.name]]));
         const { proactive, persona } = header.chat_metadata.svyaz;
@@ -330,11 +330,11 @@ function conversationFor(avatar, file, chat) {
         });
     }
 
-    async function reserveProactive(expected, authorize) {
+    async function reserveProactive(expected, authorize, { allowEmpty = false } = {}) {
         let attempt;
         try {
             const wrote = await withFreshFile(() => writeFile(() => {
-                const state = proactiveState();
+                const state = proactiveState({ allowEmpty });
                 if (!state || state.unsaved || state.token !== expected.token
                     || state.ledger.attempt?.id !== expected.ledger.attempt?.id) return;
                 const request = authorize(state);
@@ -343,7 +343,7 @@ function conversationFor(avatar, file, chat) {
                 if (!proactive) return;
                 attempt = proactive.attempt;
                 return { header: svyazHeader({ proactive }) };
-            }, { requireIdle: true }));
+            }, { requireIdle: true }), { create: allowEmpty });
             return wrote ? attempt : null;
         } catch (error) {
             if (attempt) {

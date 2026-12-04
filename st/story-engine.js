@@ -4,14 +4,17 @@ import {
     buildStoryStartPrompt, buildNpcReplyPrompt, buildStoryEventPrompt,
     parseStoryPacket, applyStoryPacket, appendUserNpcMessage, genreMeta,
     deleteNpcMessage, clearNpcMessages, removeNpc,
-    createCheckpoint, restoreCheckpoint, toggleTask,
+    createCheckpoint, restoreCheckpoint, toggleTask, canStartStoryEvent,
 } from '../core/story.js';
 import {
     BUILTIN_SCENARIOS, normalizeScenario, buildStoryFromScenario, importScenarioJson,
 } from '../core/scenarios.js';
-import { getCtx, getSettings, log, warn } from './ctx.js';
+import { dayKey } from '../core/time.js';
+import { getCtx, getSettings, log, proactiveSettingsKey, refreshProactiveSettings, warn } from './ctx.js';
 import { generateReply } from './generate.js';
 import { openConversation } from './chatstore.js';
+import { withReplyLock } from './browser-lock.js';
+import { fileIsOpenInTavern } from './chat-guard.js';
 
 const STORAGE_PREFIX = 'svz_story_v1:';
 const SCENARIOS_KEY = 'svz_custom_scenarios_v1';
@@ -118,7 +121,7 @@ async function mainViewsFor(character) {
     }
 }
 
-async function callStoryModel(messages, character, userName, maxTokensOverride = 0) {
+async function callStoryModel(messages, character, userName, maxTokensOverride = 0, request = {}) {
     const settings = getSettings();
     const maxTokens = Math.max(maxTokensOverride || 0, 2400, Math.min(4096, (settings.maxTokens || 1000) * 4));
     return await generateReply(messages, {
@@ -127,6 +130,7 @@ async function callStoryModel(messages, character, userName, maxTokensOverride =
         lowReasoning: true,
         charName: character?.name || 'Мастер',
         userName: userName || 'Игрок',
+        ...request,
     });
 }
 
@@ -249,29 +253,108 @@ export async function sendNpcMessage(character, npcId, text, { forward = null, v
     }
 }
 
-export async function triggerStoryNpcEvent(character, { reason = 'mid_chat', activeNpcId = null } = {}) {
-    if (!character?.avatar) return null;
-    const avatar = character.avatar;
-    const curStory = getStory(avatar, character.name);
-    if (curStory.mode !== 'story' || curStory.playerDead) return null;
-    if (busyChars.has(avatar)) return null;
+async function callAutomaticStoryModel(prompt, character, userName, conv, { reason, maxTokens, retry, settings }) {
+    const limit = settings.proactivePerDay;
+    const history = conv.proactiveState({ allowEmpty: true });
+    if (history.unsaved || !allowed(history, Date.now(), limit)) return null;
+    const settingsKey = proactiveSettingsKey(settings);
+    let attempt;
+    let requestStarted = false;
 
-    setStoryBusy(avatar, true);
+    function allowed(history, now, limit) {
+        return canStartStoryEvent(getStory(character.avatar, character.name), {
+            reason, now, hidden: globalThis.document?.hidden, history, limit, retry,
+        });
+    }
+
+    async function beforeRequest() {
+        if (settingsKey !== proactiveSettingsKey(getSettings())) return false;
+        let authorizedHistory;
+        attempt = await conv.reserveProactive(history, state => {
+            const now = Date.now();
+            if (!allowed(state, now, limit)) return;
+            authorizedHistory = state;
+            return { now, day: dayKey(now), limit, storyEvent: true };
+        }, { allowEmpty: true });
+        if (!attempt) return false;
+        const [refreshed, opened] = await Promise.all([conv.refresh(), fileIsOpenInTavern(conv)]);
+        if (!refreshed || opened) return false;
+        const fresh = conv.proactiveState({ allowEmpty: true });
+        return !fresh.unsaved && fresh.token === history.token && fresh.ledger.attempt?.id === attempt.id
+            && settingsKey === proactiveSettingsKey(getSettings()) && allowed(authorizedHistory, Date.now(), limit);
+    }
+
     try {
+        return await callStoryModel(prompt, character, userName, maxTokens, {
+            beforeRequest,
+            onRequestStart() { requestStarted = true; },
+        });
+    } finally {
+        if (attempt && !requestStarted) {
+            await conv.releaseProactive(attempt.id).catch(() => warn('не удалось отменить резерв сюжетного запроса'));
+        }
+    }
+}
+
+export async function triggerStoryNpcEvent(character, { reason = 'mid_chat', activeNpcId = null } = {}) {
+    if (!character?.avatar || !getSettings().enabled) return null;
+    const { avatar, name } = character;
+    const manual = reason === 'manual';
+    const initialStory = getStory(avatar, name);
+    if (isStoryBusy(avatar) || !allowed(initialStory)) return null;
+
+    try {
+        if (manual) return await runEvent();
+        return await withReplyLock(avatar, async () => {
+            const conv = await openConversation(character);
+            try {
+                return await runEvent(conv);
+            } finally {
+                conv.release();
+            }
+        }, { ifAvailable: true, required: true });
+    } catch (error) {
+        warn('событие НПС не сработало:', error);
+        return null;
+    }
+
+    async function runEvent(conv) {
+        const history = conv?.proactiveState({ allowEmpty: true });
+        if (history?.unsaved || !allowed(initialStory, history)) return null;
+        const settings = conv ? await refreshProactiveSettings() : getSettings();
+        const curStory = getStory(avatar, name);
+        if (!settings.enabled || isStoryBusy(avatar) || !allowed(curStory, history, settings.proactivePerDay)) return null;
+
+        setStoryBusy(avatar, true);
+        try {
+            return await generateEvent(curStory, conv, settings);
+        } finally {
+            setStoryBusy(avatar, false);
+        }
+    }
+
+    function allowed(story, history, limit) {
+        return canStartStoryEvent(story, {
+            reason, now: Date.now(), hidden: globalThis.document?.hidden, history, limit,
+        });
+    }
+
+    async function generateEvent(curStory, conv, settings) {
         const ctx = getCtx();
-        const mainViews = await mainViewsFor(character);
+        const mainViews = conv ? conv.views() : await mainViewsFor(character);
         const digest = buildCharacterDigest(ctx, character, mainViews);
         const prevChapter = curStory.chapter;
         const prompt = buildStoryEventPrompt(curStory, digest, reason);
-        let raw = await callStoryModel(prompt, character, digest.userName);
+        let raw = await request(prompt);
+        if (raw == null) return null;
         let packet = parseStoryPacket(raw, curStory.npcs[0]?.name || 'Участник');
         if (!packet.messages.length && !packet.noReply && !packet.playerDead) {
-            warn('событие НПС попытка 1 без сообщений, повторяю…', String(raw || '').slice(0, 300));
             const retryPrompt = appendStrictJsonHint(
                 prompt,
                 'ВАЖНО: верни ТОЛЬКО валидный JSON с непустым массивом "messages" (1–4 реплики от 1-го лица) и "npc".',
             );
-            raw = await callStoryModel(retryPrompt, character, digest.userName, 3200);
+            raw = await request(retryPrompt, 3200, true);
+            if (raw == null) return null;
             packet = parseStoryPacket(raw, curStory.npcs[0]?.name || 'Участник');
         }
         if (!packet.messages.length && !packet.noReply && !packet.playerDead) {
@@ -289,11 +372,12 @@ export async function triggerStoryNpcEvent(character, { reason = 'mid_chat', act
         }
         finalStory = saveStory(finalStory);
         return { ...result, story: finalStory, packet };
-    } catch (e) {
-        warn('событие НПС не сработало:', e);
-        return null;
-    } finally {
-        setStoryBusy(avatar, false);
+
+        function request(messages, maxTokens, retry = false) {
+            return conv
+                ? callAutomaticStoryModel(messages, character, digest.userName, conv, { reason, maxTokens, retry, settings })
+                : callStoryModel(messages, character, digest.userName, maxTokens);
+        }
     }
 }
 

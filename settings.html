@@ -112,7 +112,8 @@
                 <label for="svz_silence_hours">«Давно молчишь» через (ч)</label>
                 <input class="text_pole" type="number" id="svz_silence_hours" inputmode="numeric">
                 <label for="svz_proactive_per_day">Запросов к модели в сутки на персонажа</label>
-                <input class="text_pole" type="number" id="svz_proactive_per_day" inputmode="numeric">
+                <input class="text_pole" type="number" id="svz_proactive_per_day" inputmode="numeric" aria-describedby="svz_proactive_per_day_hint">
+                <div><small id="svz_proactive_per_day_hint">Лимит включает автособытия сюжета.</small></div>
                 <label for="svz_max_unanswered">Сообщений подряд без ответа</label>
                 <input class="text_pole" type="number" id="svz_max_unanswered" inputmode="numeric">
                 <label class="checkbox_label">

@@ -915,17 +915,11 @@ let silenceWatcherTimer = 0;
 export function startStoryEventsLoop() {
     clearInterval(silenceWatcherTimer);
     silenceWatcherTimer = setInterval(() => {
-        if (!getSettings().enabled) return;
+        if (document.hidden || !getSettings().enabled) return;
         const ctx = getCtx();
         const ch = !ctx.groupId && ctx.characterId != null ? ctx.characters?.[ctx.characterId] : null;
         if (!ch?.avatar) return;
-        const st = getStory(ch.avatar, ch.name);
-        if (st.mode !== 'story' || !st.autoNpcEvents || !st.updatedAt) return;
-        const silenceMs = (st.autoNpcSilenceMin || 5) * 60_000;
-        if (Date.now() - st.updatedAt >= silenceMs) {
-            updateStory(ch.avatar, { updatedAt: Date.now() }, ch.name);
-            void fireStoryEvent(ch, 'silence');
-        }
+        void fireStoryEvent(ch, 'silence');
     }, 45_000);
 }
 

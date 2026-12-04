@@ -1,5 +1,9 @@
 // Чистая логика сюжетного режима для конкретного персонажа: жанры, состояние, НПС и промпты Мастера.
 
+import { countProactive } from './proactive.js';
+
+const MINUTE_MS = 60_000;
+
 export const STORY_GENRES = Object.freeze([
     {
         id: 'normal',
@@ -153,6 +157,27 @@ export function emptyStory(avatar = '', charName = '') {
 const VALID_NPC_STATES = new Set(['active', 'restricted', 'blocked', 'dead']);
 const VALID_WILLINGNESS = new Set(['eager', 'normal', 'reluctant', 'hostile']);
 const MAX_CHECKPOINTS = 5;
+
+export function canStartStoryEvent(story, { reason, now, hidden, history, limit = Infinity, retry = false }) {
+    if (story.mode !== 'story' || story.playerDead) return false;
+    if (reason === 'manual') return true;
+    const spent = history ? countProactive(history, now) : 0;
+    if (!story.autoNpcEvents || spent >= limit) return false;
+    if (reason !== 'silence') return true;
+    if (hidden) return false;
+    if (retry) return true;
+
+    let lastUserAt = history?.lastUserAt ?? 0;
+    for (const npc of story.npcs) {
+        for (const message of npc.messages) {
+            if (message.isUser) lastUserAt = Math.max(lastUserAt, message.ts);
+        }
+    }
+    const lastAutomaticAt = history?.ledger.storyEventAt ?? 0;
+    if (lastAutomaticAt && lastUserAt <= lastAutomaticAt) return false;
+    const lastActivityAt = Math.max(story.updatedAt, lastUserAt);
+    return lastActivityAt > 0 && now - lastActivityAt >= story.autoNpcSilenceMin * MINUTE_MS;
+}
 
 export function normalizeStory(raw, avatar = '', charName = '') {
     const base = emptyStory(avatar, charName);
