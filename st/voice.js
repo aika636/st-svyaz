@@ -11,21 +11,6 @@ const BASE64_CHUNK_BYTES = 8192;
 const MAX_LOCAL_VOICES = 8;
 const activeVoices = new Set();
 const localVoices = new Map();
-let channel;
-
-function voiceChannel() {
-    if (globalThis.window && globalThis.BroadcastChannel) channel ??= new BroadcastChannel(accountKey('svyaz-voices'));
-    return channel;
-}
-
-export function listenVoiceChanges(callback, signal) {
-    voiceChannel()?.addEventListener('message', ({ data }) => callback(data), { signal });
-}
-
-export function notifyVoiceChange(avatar) {
-    voiceChannel()?.postMessage(avatar);
-}
-
 export const isVoiceRunningHere = id => activeVoices.has(id);
 
 export async function withVoiceJob(id, work) {

@@ -1,5 +1,5 @@
 import { generatedPhotoUrl } from '../core/image-path.js';
-import { photoPromptStyle } from '../core/character-photo.js';
+import { PHOTO_ATTEMPT_MS, photoPromptStyle } from '../core/character-photo.js';
 import { getCtx, getSettings, isOpenInTavern, log } from './ctx.js';
 import { accountKey } from './account.js';
 
@@ -113,15 +113,22 @@ export function reservePhoto(id) {
     const locks = globalThis.navigator?.locks;
     const acquired = Promise.withResolvers();
     const finished = Promise.withResolvers();
+    let expiry;
     function release() {
+        clearTimeout(expiry);
         activePhotos.delete(id);
         finished.resolve();
     }
     if (!locks) return Promise.resolve(release);
     void locks.request(accountKey(PHOTO_LOCK_PREFIX + id), { ifAvailable: true }, lock => {
-        acquired.resolve(lock ? release : null);
-        if (lock) return finished.promise;
-        release();
+        if (!lock) {
+            release();
+            return acquired.resolve(null);
+        }
+        // Соседняя вкладка может начать повтор, даже если исходный запрос завис.
+        expiry = setTimeout(finished.resolve, PHOTO_ATTEMPT_MS);
+        acquired.resolve(release);
+        return finished.promise;
     }).catch(() => {
         release();
         acquired.resolve(null);
@@ -136,13 +143,13 @@ function imageTrigger(prompt) {
     return IMAGINE_MODES.test(literal) ? `photo, ${literal}` : literal;
 }
 
-async function generateCharacterPhoto(conv, prompt, expected) {
+async function generateCharacterPhoto(conv, prompt, beforeGenerate) {
     const trigger = imageTrigger(prompt);
     if (!trigger) return;
     const ctx = getCtx();
     const source = ctx.extensionSettings?.sd?.source;
     if (!await photoLimitFor(conv, ctx)) return;
-    if (expected && !await conv.canStartPhoto(expected)) return;
+    if (beforeGenerate && !await beforeGenerate()) return;
 
     const current = getCtx();
     const sd = current.extensionSettings?.sd;
@@ -155,21 +162,31 @@ async function generateCharacterPhoto(conv, prompt, expected) {
     if (generatedPhotoUrl(path, location.origin)) return path;
 }
 
-export function generatePhoto(conv, prompt, expected) {
-    const task = imageQueue.then(() => generateCharacterPhoto(conv, prompt, expected));
+export function generatePhoto(conv, prompt, beforeGenerate) {
+    const task = imageQueue.then(() => generateCharacterPhoto(conv, prompt, beforeGenerate));
     imageQueue = task.catch(() => {});
     return task;
 }
 
-export async function completePhoto(conv, message) {
+export async function completePhoto(conv, message, onStart) {
+    let expected = message;
     let path;
+
+    async function start() {
+        const started = await conv.startPhoto(message);
+        if (!started) return false;
+        expected = started;
+        onStart?.();
+        return true;
+    }
+
     try {
-        path = await generatePhoto(conv, message.extra.svyazPhoto.prompt, message);
+        path = await generatePhoto(conv, message.extra.svyazPhoto.prompt, start);
     } catch {
         log('генерация фото завершилась ошибкой');
     }
     try {
-        if (await conv.finishPhoto(message, path, Date.now())) return;
+        if (await conv.finishPhoto(expected, path, Date.now())) return;
     } catch {
         // Подтверждение записи могло потеряться после успешного POST.
         await conv.refresh().catch(() => false);

@@ -7,6 +7,7 @@ import { initAccount } from './st/account.js';
 import { watchMoodActivity } from './st/mood.js';
 
 const WAND_ID = 'svz_wand_item';
+const CHARACTER_ACTIONS = '#form_create .form_create_bottom_buttons_block';
 let ready = false;
 
 function addWandItem() {
@@ -23,6 +24,24 @@ function addWandItem() {
     item.append(icon, label);
     item.addEventListener('click', () => openForCurrentCharacter());
     menu.append(item);
+}
+
+function updateCharacterButton() {
+    const actions = document.querySelector(CHARACTER_ACTIONS);
+    if (!actions) return;
+    let button = actions.querySelector('.svz-character-open');
+    if (!button) {
+        button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'svz-character-open menu_button fa-solid fa-comments';
+        button.title = 'Открыть Связь';
+        button.setAttribute('aria-label', button.title);
+        button.setAttribute('data-svz-own', '');
+        button.addEventListener('click', () => openForCurrentCharacter());
+        actions.append(button);
+    }
+    const ctx = getCtx();
+    button.hidden = Boolean(ctx.groupId) || !ctx.characters?.[ctx.characterId];
 }
 
 function addSlash() {
@@ -49,13 +68,16 @@ async function init() {
     try {
         const ctx = getCtx();
         await initAccount(ctx);
-        const chatChanged = getEventTypes(ctx).CHAT_CHANGED;
+        const { CHAT_CHANGED: chatChanged, CHARACTER_EDITOR_OPENED: editorOpened } = getEventTypes(ctx);
         if (chatChanged) ctx.eventSource?.on(chatChanged, protectActiveChat);
+        if (chatChanged) ctx.eventSource?.on(chatChanged, updateCharacterButton);
+        if (editorOpened) ctx.eventSource?.on(editorOpened, updateCharacterButton);
         protectActiveChat();
         window.addEventListener('pagehide', stopWatchingActiveChat);
         window.addEventListener('pageshow', protectActiveChat);
         getSettings();
         addWandItem();
+        updateCharacterButton();
         addSlash();
         onSettingsChanged(settings => {
             if (!settings.enabled) cancelPendingReplies();

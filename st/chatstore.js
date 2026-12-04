@@ -1,5 +1,5 @@
 import { messageId, sameMessageView, toViews } from '../core/message.js';
-import { hasPhotoSlot, isEmptyPhotoMessage, photoOf } from '../core/character-photo.js';
+import { hasPhotoSlot, isEmptyPhotoMessage, photoAttemptActive, photoOf } from '../core/character-photo.js';
 import { voiceAttemptActive, voiceFileUrl, voiceOf } from '../core/voice.js';
 import { pendingForSummary } from '../core/memory.js';
 import { readUpTo } from '../core/read.js';
@@ -406,9 +406,8 @@ function conversationFor(avatar, file, chat) {
     async function quotaHasSlot(ownPhotoId) {
         const activeIds = await activePhotoIds();
         if (!activeIds) return false;
-        activeIds.delete(ownPhotoId);
         const limit = photoLimitInContext({ avatar, file });
-        return hasPhotoSlot(messages, limit, activeIds);
+        return hasPhotoSlot(messages, limit, activeIds, Date.now(), ownPhotoId);
     }
 
     async function canReservePhoto(retryPhotoId) {
@@ -430,6 +429,7 @@ function conversationFor(avatar, file, chat) {
     }
 
     function unchangedEmptyPhoto(expected) {
+        // Снимок включает attemptId, поэтому запоздалый результат не заменит повтор.
         const current = unchangedMessage(expected);
         if (current && isEmptyPhotoMessage(current)) return current;
     }
@@ -449,19 +449,34 @@ function conversationFor(avatar, file, chat) {
         });
     }
 
-    function canStartPhoto(expected) {
-        return withFreshFile(() => {
-            if (photoOf(unchangedEmptyPhoto(expected))?.state !== 'pending') return false;
-            return quotaHasSlot(messageId(expected));
-        });
+    async function startPhoto(expected) {
+        let started;
+        try {
+            const wrote = await replacePhoto(expected, async current => {
+                const photo = photoOf(current);
+                if (photo?.state !== 'pending' || !await quotaHasSlot(messageId(current))) return;
+                const svyazPhoto = { ...photo, startedAt: Date.now(), attemptId: photo.attemptId || newMessageId() };
+                started = { ...current, extra: { ...current.extra, svyazPhoto } };
+                return started;
+            });
+            if (wrote) return started;
+        } catch (error) {
+            // POST мог сохранить новый срок без подтверждения.
+            if (started && await conversation.refresh().catch(() => false) && unchangedEmptyPhoto(started)) return started;
+            throw error;
+        }
     }
 
     async function retryPhoto(id) {
-        const current = messages.find(message => messageId(message) === id);
-        const photo = current && photoOf(current);
-        if (!photo || photo.state === 'done') return;
-        const pending = { ...current, extra: { ...current.extra, svyazPhoto: { prompt: photo.prompt, state: 'pending' } } };
-        const wrote = await replacePhoto(current, async () => await canReservePhoto(id) && pending);
+        const expected = messages.find(message => messageId(message) === id);
+        let pending;
+        const wrote = await replacePhoto(expected, async current => {
+            const photo = photoOf(current);
+            if (!photo || photo.state === 'done' || photoAttemptActive(photo) || !await canReservePhoto(id)) return;
+            const svyazPhoto = { prompt: photo.prompt, state: 'pending', startedAt: Date.now(), attemptId: newMessageId() };
+            pending = { ...current, extra: { ...current.extra, svyazPhoto } };
+            return pending;
+        });
         if (wrote) return pending;
     }
 
@@ -647,9 +662,9 @@ function conversationFor(avatar, file, chat) {
                 requireOpen();
                 return hasReplyPhotoSlot();
             },
-            canStartPhoto(expected) {
+            startPhoto(expected) {
                 requireOpen();
-                return canStartPhoto(expected);
+                return startPhoto(expected);
             },
             finishPhoto(expected, url, generatedAt = Date.now()) {
                 requireOpen();

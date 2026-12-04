@@ -79,7 +79,8 @@ export function toView(m, id, origin) {
         ts: parseSendDate(m.send_date),
         ...((typeof replyTo === 'string' || Number.isInteger(replyTo)) && { replyTo }),
         ...(typeof caption === 'string' && caption.trim() && { caption: caption.trim() }),
-        ...(photo && { photo: { prompt: photo.prompt, state: photo.state } }),
+        ...(photo && { photo: { prompt: photo.prompt, state: photo.state,
+            ...(photo.attemptId && { startedAt: photo.startedAt, attemptId: photo.attemptId }) } }),
         ...(voice && { voice: { state: voice.state, emo: voice.emo, startedAt: voice.startedAt,
             attemptId: voice.attemptId, ...(voice.url && { url: voice.url }) } }),
         ...(proactive && { proactive }),
@@ -110,5 +111,6 @@ export function sameMessageView(view, other) {
         && other.voice?.state === view.voice?.state && other.voice?.url === view.voice?.url
         && other.voice?.attemptId === view.voice?.attemptId
         && other.voice?.unsaved === view.voice?.unsaved && other.voice?.emo === view.voice?.emo
-        && other.photo?.state === view.photo?.state && other.photo?.prompt === view.photo?.prompt;
+        && other.photo?.state === view.photo?.state && other.photo?.prompt === view.photo?.prompt
+        && other.photo?.startedAt === view.photo?.startedAt && other.photo?.attemptId === view.photo?.attemptId;
 }
