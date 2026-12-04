@@ -562,7 +562,7 @@
     --svz-bg: #071014;
     --svz-bg-image:
         radial-gradient(ellipse at 50% 50%, rgb(8 16 20 / 68%) 0%, rgb(7 14 18 / 45%) 56%, rgb(5 10 14 / 18%) 100%),
-        url('./assets/themes/duskwood-bg.jpg');
+        url('./assets/themes/duskwood-bg.webp');
     --svz-bg-size: cover, cover;
     --svz-bg-position: center, center;
     --svz-sidebar-bg: #0a1418;
@@ -615,7 +615,7 @@
     --svz-bg: #121417;
     --svz-bg-image:
         radial-gradient(ellipse at 50% 50%, rgb(18 20 23 / 64%) 0%, rgb(16 18 21 / 42%) 56%, rgb(12 14 17 / 18%) 100%),
-        url('./assets/themes/silenthill-bg.jpg');
+        url('./assets/themes/silenthill-bg.webp');
     --svz-bg-size: cover, cover;
     --svz-bg-position: center, center;
     --svz-sidebar-bg: #15171b;
@@ -673,7 +673,7 @@
     --svz-bg: #140f24;
     --svz-bg-image:
         radial-gradient(ellipse at 50% 50%, rgb(18 14 34 / 62%) 0%, rgb(18 14 34 / 38%) 56%, rgb(14 10 28 / 12%) 100%),
-        url('./assets/themes/novella-bg.jpg');
+        url('./assets/themes/novella-bg.webp');
     --svz-bg-size: cover, cover;
     --svz-bg-position: center, center;
     --svz-sidebar-bg: #19132d;
@@ -701,7 +701,7 @@
 [data-svz-theme="novella"] .svz-sidebar {
     background:
         linear-gradient(180deg, rgb(24 18 43 / 88%), rgb(18 14 34 / 94%)),
-        url('./assets/themes/novella-bg.jpg') left center / cover;
+        url('./assets/themes/novella-bg.webp') left center / cover;
 }
 [data-svz-theme="novella"] .svz-bubble { border: 1px solid var(--svz-bubble-border); backdrop-filter: blur(12px); }
 [data-svz-theme="novella"] .svz-nov-bokeh {
@@ -775,7 +775,7 @@
     --svz-bg: #0d130e;
     --svz-bg-image:
         radial-gradient(ellipse at 50% 50%, rgb(11 16 12 / 70%) 0%, rgb(11 16 12 / 46%) 54%, rgb(10 15 11 / 14%) 100%),
-        url('./assets/themes/tlou-bg.jpg');
+        url('./assets/themes/tlou-bg.webp');
     --svz-bg-size: cover, cover;
     --svz-bg-position: center, center;
     --svz-sidebar-bg: #111912;
@@ -805,7 +805,7 @@
 [data-svz-theme="tlou"] .svz-sidebar {
     background:
         linear-gradient(180deg, rgb(14 21 15 / 86%), rgb(12 18 13 / 92%)),
-        url('./assets/themes/tlou-bg.jpg') left center / cover;
+        url('./assets/themes/tlou-bg.webp') left center / cover;
 }
 [data-svz-theme="tlou"] .svz-bubble {
     border: 1px solid var(--svz-bubble-border);
@@ -881,7 +881,7 @@
     --svz-bg: #110f0e;
     --svz-bg-image:
         linear-gradient(180deg, rgb(14 12 10 / 50%), rgb(10 9 8 / 68%)),
-        url('./assets/themes/metro-bg.jpg');
+        url('./assets/themes/metro-bg.webp');
     --svz-bg-size: cover, cover;
     --svz-bg-position: center, center;
     --svz-sidebar-bg: #161412;
@@ -1052,7 +1052,7 @@
     --svz-bg: #160e08;
     --svz-bg-image:
         linear-gradient(180deg, rgb(18 11 6 / 40%), rgb(14 8 4 / 62%)),
-        url('./assets/themes/medieval-bg.jpg');
+        url('./assets/themes/medieval-bg.webp');
     --svz-bg-size: cover, cover;
     --svz-bg-position: center, center;
     --svz-sidebar-bg: #1c110a;
@@ -1148,14 +1148,14 @@
 [data-svz-theme="medieval"] .svz-msg--in .svz-bubble {
     background:
         linear-gradient(168deg, rgb(250 240 216 / 78%), rgb(235 212 168 / 84%)),
-        url('./assets/themes/medieval-parchment.jpg') center/cover;
+        url('./assets/themes/medieval-parchment.webp') center/cover;
     border: 1px solid #b48d52;
     box-shadow: 0 5px 16px rgb(0 0 0 / 45%), inset 0 0 0 2px rgb(255 247 228 / 45%), inset 0 0 18px rgb(138 92 36 / 22%);
 }
 [data-svz-theme="medieval"] .svz-msg--out .svz-bubble {
     background:
         linear-gradient(168deg, rgb(242 222 178 / 80%), rgb(222 188 130 / 88%)),
-        url('./assets/themes/medieval-parchment.jpg') center/cover;
+        url('./assets/themes/medieval-parchment.webp') center/cover;
     border: 1px solid #9f793f;
     border-right: 3px solid #9f1d24;
     box-shadow: 0 5px 16px rgb(0 0 0 / 45%), inset 0 0 18px rgb(138 92 36 / 22%);
@@ -1212,7 +1212,7 @@
     --svz-bg: #0a0514;
     --svz-bg-image:
         radial-gradient(ellipse at 50% 50%, rgb(13 7 26 / 70%) 0%, rgb(11 6 22 / 44%) 56%, rgb(9 4 18 / 18%) 100%),
-        url('./assets/themes/mystic-bg.jpg');
+        url('./assets/themes/mystic-bg.webp');
     --svz-bg-size: cover, cover;
     --svz-bg-position: center, center;
     --svz-sidebar-bg: #120822;
@@ -1241,7 +1241,7 @@
 [data-svz-theme="mystic"] .svz-sidebar {
     background:
         linear-gradient(180deg, rgb(18 9 33 / 88%), rgb(13 7 24 / 94%)),
-        url('./assets/themes/mystic-bg.jpg') left center / cover;
+        url('./assets/themes/mystic-bg.webp') left center / cover;
 }
 [data-svz-theme="mystic"] .svz-bubble {
     border: 1px solid var(--svz-bubble-border);
