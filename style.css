@@ -1030,7 +1030,10 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
 .svz-screen {
     --svz-vh: 100dvh;
     --svz-vtop: 0px;
-    --svz-tap: 42px;
+    --svz-tap: 44px;
+    --svz-icon-speak: url('./assets/icons/speak.svg');
+    --svz-speak-color: var(--svz-text-dim);
+
     position: fixed;
     left: 0;
     right: 0;
@@ -1113,6 +1116,35 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
 .svz-msg--out { justify-content: flex-end; }
 .svz-bubble { max-width: var(--svz-bubble-max-width); overflow-wrap: anywhere; word-break: break-word; }
 .svz-text { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.svz-screen .svz-speak {
+    display: grid;
+    place-items: center;
+    flex: 0 0 var(--svz-tap);
+    align-self: flex-end;
+    color: var(--svz-speak-color);
+    -webkit-tap-highlight-color: transparent;
+}
+.svz-speak .svz-icon {
+    --svz-icon-source: var(--svz-icon-speak);
+    width: 18px;
+    height: 18px;
+}
+.svz-screen .svz-speak--playing { color: var(--svz-accent); }
+.svz-speak--playing .svz-icon { --svz-icon-source: var(--svz-icon-pause); }
+.svz-speak--ready .svz-icon { --svz-icon-source: var(--svz-icon-play); }
+.svz-speak[aria-busy="true"] { cursor: wait; }
+.svz-speak[aria-busy="true"] .svz-icon {
+    box-sizing: border-box;
+    mask: none;
+    background: transparent;
+    border: 2px solid currentColor;
+    border-inline-end-color: transparent;
+    border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .svz-speak[aria-busy="true"] .svz-icon { animation: svz-speak-spin 0.8s linear infinite; }
+}
+@keyframes svz-speak-spin { to { transform: rotate(1turn); } }
 .svz-img { display: block; max-width: 100%; max-height: 50dvh; }
 .svz-time { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
 
@@ -1279,6 +1311,13 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
     font-weight: 700;
 }
 
+.svz-character-open {
+    min-width: 44px;
+    min-height: 44px;
+}
+.svz-character-open.menu_button[hidden],
+#form_create:not([actiontype="editcharacter"]) .svz-character-open { display: none; }
+
 /* Кнопки быстрого выбора ответа для НПС */
 .svz-choices-bar {
     display: flex;
@@ -1408,7 +1447,14 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
 
 .svz-settings :is(.text_pole, .svz-reset-memory) { box-sizing: border-box; max-width: 100%; min-height: 44px; }
 .svz-settings .svz-reset-memory { display: block; }
-.svz-settings .checkbox_label { display: flex; align-items: center; min-height: 44px; }
+.svz-settings .checkbox_label {
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 44px;
+    cursor: pointer;
+}
 
 /* =========================================================
    РОЛЕВЫЕ КАРТОЧКИ, УДАЛЕНИЕ И ПЕРЕСЫЛКА
@@ -1538,10 +1584,13 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
 .svz-fwd-from { font-size: 11px; font-weight: 700; color: var(--svz-accent); }
 .svz-fwd-text { font-size: 12.5px; opacity: 0.92; white-space: pre-wrap; }
 
-.svz-msg { position: relative; align-items: flex-end; gap: 6px; }
+.svz-msg { position: relative; flex-wrap: wrap; align-items: flex-end; gap: 6px; }
 /* ВАЖНО: при row-reverse именно flex-start прижимает пузырь к ПРАВОМУ краю, а кнопки действий — слева от него */
 .svz-msg--out { flex-direction: row-reverse; justify-content: flex-start; }
 .svz-msg-actions {
+    position: absolute;
+    inset-inline-start: 0;
+    bottom: 0;
     display: flex;
     align-items: center;
     gap: 3px;
@@ -1553,14 +1602,13 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
 .svz-msg:hover .svz-msg-actions,
 .svz-msg:focus-within .svz-msg-actions,
 .svz-msg.svz-msg--selected .svz-msg-actions {
+    position: static;
     opacity: 1;
     pointer-events: auto;
 }
 .svz-screen .svz-msg-act-btn {
-    min-width: 28px;
-    min-height: 28px;
-    width: 28px;
-    height: 28px;
+    min-width: var(--svz-tap);
+    min-height: var(--svz-tap);
     padding: 0;
     border-radius: 8px;
     border: 1px solid var(--svz-border);

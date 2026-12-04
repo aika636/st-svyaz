@@ -1,6 +1,5 @@
 import { LIMITS } from '../core/settings.js';
-import { normalizeTtsBaseUrl, supportsVoiceMp3, voiceConfig, voiceModel, voiceSpeed, voiceSpeedRange,
-    VOICE_FORMAT_ERROR, VOICE_SPEED } from '../core/voice.js';
+import { normalizeTtsBaseUrl, supportsVoiceMp3, voiceConfig, voiceModel, voiceSpeed, voiceSpeedRange, VOICE_SPEED } from '../core/voice.js';
 import { getCtx, getEventTypes, getSettings, onSettingsChanged, patchSettings, voiceSettingsCurrent } from '../st/ctx.js';
 import { requestVoice, VoiceError } from '../st/voice.js';
 import { playVoiceAudio, stopVoiceAudio } from './voice-player.js';
@@ -63,11 +62,11 @@ export function bindVoiceSettings(wrap, currentAvatar) {
         speed.max = (speedRange ?? VOICE_SPEED).max;
         speed.disabled = !profile || !speedRange;
         const supportsMp3 = supportsVoiceMp3(selectedModel);
-        formatStatus.textContent = supportsMp3 ? '' : VOICE_FORMAT_ERROR;
+        formatStatus.textContent = supportsMp3 ? '' : 'Звук этой модели сохраняется в WAV.';
         formatStatus.hidden = supportsMp3;
         setupHint.hidden = Boolean(settings.ttsBaseUrl && selectedModel);
         const addressUnconfirmed = invalidAddress || (normalizedAddress ?? '') !== settings.ttsBaseUrl;
-        test.disabled = testing || addressUnconfirmed || !avatar || !supportsMp3
+        test.disabled = testing || addressUnconfirmed || !avatar
             || !voiceConfig(settings, avatar) || !voiceSettingsCurrent(settings);
         if (avatar !== shownAvatar) {
             clearSample();

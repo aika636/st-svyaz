@@ -60,6 +60,7 @@ const FOLLOW_END_PX = 80;
 const VOICE_WAVE_HEIGHTS = [7, 13, 19, 10, 16, 24, 18, 8, 14, 21, 11, 17, 23, 12];
 const VOICE_WAVE_BARS = 28;
 const VOICE_SPEEDS = [1, 1.5, 2];
+const SPEAK_PLAYBACK_ERROR = 'Не удалось воспроизвести озвучку.';
 const MOOD_REFRESH_MS = 60_000;
 
 function el(tag, cls, attrs) {
@@ -110,6 +111,7 @@ function goBack() {
 }
 
 // opts: { name, avatarUrl, views, enterSends, container, themeId, colorMode, animations, onBack(), onCloseApp(), onSend(draft, api), onRetry(id, api), onRetryOutgoing(id, api), onRetryPhoto(id, api), onRetryVoice(id, api), onClose() }
+// onSpeak(view) возвращает проверенный URL аудио. onSpeakError(error, message) показывает ошибку.
 // draft: { text, file }. Возвращает api экрана; повторный вызов закрывает предыдущий экран.
 export function openScreen(opts) {
     current?.close(true);
@@ -378,6 +380,7 @@ export function openScreen(opts) {
     let attachedUrl = null;
     const blobUrls = [];
     let closed = false;
+    let speakAvailable = opts.speakAvailable;
     let followsEnd = true;
     let previousScroll;
     let presenceTimer;
@@ -720,6 +723,112 @@ export function openScreen(opts) {
         return dispose;
     }
 
+    function speakControls(row) {
+        const control = button('svz-speak', 'Озвучить');
+        control.hidden = !speakAvailable;
+        let waiting = false;
+        let disposed = false;
+        let starting = false;
+        let needsGesture = false;
+        let playbackVersion = 0;
+        let audio;
+
+        function update() {
+            const playing = Boolean(audio && !audio.paused && !audio.ended);
+            let label = 'Озвучить';
+            if (waiting) label = 'Озвучивание…';
+            else if (playing) label = 'Приостановить озвучку';
+            else if (needsGesture) label = 'Воспроизвести озвучку';
+            control.disabled = waiting;
+            control.setAttribute('aria-busy', String(waiting));
+            control.setAttribute('aria-label', label);
+            control.title = label;
+            control.classList.toggle('svz-speak--playing', playing);
+            control.classList.toggle('svz-speak--ready', needsGesture);
+        }
+
+        function playbackError() {
+            if (!disposed && !control.hidden) opts.onSpeakError?.(undefined, SPEAK_PLAYBACK_ERROR);
+        }
+
+        function canPlay(version) {
+            return !disposed && !control.hidden && version === playbackVersion;
+        }
+
+        function stopPlayback() {
+            needsGesture = false;
+            if (audio) stopVoiceAudio(audio);
+            update();
+        }
+
+        async function play(version) {
+            needsGesture = false;
+            starting = true;
+            try {
+                await playVoiceAudio(audio);
+            } catch (error) {
+                if (!canPlay(version)) return;
+                if (error.name === 'NotAllowedError') {
+                    needsGesture = true;
+                    opts.onSpeakError?.(undefined, 'Нажмите ещё раз, чтобы воспроизвести озвучку.');
+                } else if (error.name !== 'AbortError') playbackError();
+            } finally {
+                starting = false;
+                update();
+            }
+        }
+
+        control.addEventListener('click', async () => {
+            const version = playbackVersion;
+            if (waiting || !canPlay(version)) return;
+            if (audio && !audio.paused) return stopVoiceAudio(audio);
+            if (needsGesture) return play(version);
+            waiting = true;
+            update();
+            let url;
+            try {
+                url = storedVoiceUrl(await opts.onSpeak(row.view), location.origin);
+            } catch (error) {
+                if (!closed && version === playbackVersion) opts.onSpeakError?.(error);
+            } finally {
+                waiting = false;
+                update();
+            }
+            if (!url || !canPlay(version)) return;
+            if (!audio) {
+                audio = new Audio();
+                for (const event of ['play', 'pause', 'ended']) audio.addEventListener(event, update);
+                audio.addEventListener('error', () => { if (!starting) playbackError(); });
+            }
+            if (audio.src !== url) audio.src = url;
+            else if (audio.error) audio.load();
+            await play(version);
+        });
+        return {
+            control,
+            setAvailable(available) {
+                control.hidden = !available;
+                if (!available) {
+                    playbackVersion += 1;
+                    stopPlayback();
+                }
+            },
+            dispose() {
+                disposed = true;
+                stopPlayback();
+                if (!audio) return;
+                audio.removeAttribute('src');
+                audio.load();
+            },
+        };
+    }
+
+    function setSpeakAvailable(available) {
+        if (speakAvailable === available) return;
+        speakAvailable = available;
+        for (const row of displayed) row.speak?.setAvailable(available);
+    }
+
     function messageRow(view) {
         const element = el('div', `svz-msg ${view.isUser ? 'svz-msg--out' : 'svz-msg--in'}`);
         const id = String(view.id);
@@ -782,6 +891,13 @@ export function openScreen(opts) {
         bubble.append(time);
         element.append(bubble);
 
+        const row = { view, element, retryOutgoing, disposeVoice };
+        if (opts.onSpeak && view.canSpeak && !view.isUser && !hasPhoto && !view.voice) {
+            row.speak = speakControls(row);
+            row.disposeVoice = row.speak.dispose;
+            element.append(row.speak.control);
+        }
+
         const msgContentText = String(view.text || view.forward?.text || view.caption || '').trim();
         if (opts.onForward || opts.onDeleteMessage || msgContentText) {
             const actions = el('div', 'svz-msg-actions');
@@ -839,7 +955,6 @@ export function openScreen(opts) {
             });
         }
 
-        const row = { view, element, retryOutgoing, disposeVoice };
         byId.set(id, row);
         return row;
     }
@@ -868,9 +983,13 @@ export function openScreen(opts) {
                 addMessage(view, view.state);
             }
             const row = byId.get(String(view.id));
-            const hasMediaState = view.voice || row.view.voice || view.photo || row.view.photo
+            const hasMediaState = view.voice || row.view.voice || view.photo || row.view.photo || view.canSpeak || row.view.canSpeak
                 || view.fileNames?.length || row.view.fileNames?.length;
-            ordered.push(hasMediaState && !sameMessageView(row.view, view) ? messageRow(view) : row);
+            if (hasMediaState && !sameMessageView(row.view, view)) ordered.push(messageRow(view));
+            else {
+                if (row.speak) row.view = view;
+                ordered.push(row);
+            }
         }
         const inFile = new Set(ordered);
         for (const row of displayed) {
@@ -1236,7 +1355,7 @@ export function openScreen(opts) {
     const api = {
         el: root, addMessage, hasMessage, syncMessages, removeMessage, clearMessages,
         setState, setRead, setReplyPlaying, setTyping, setRetry,
-        setChoices, setStatus, setContactBanner, setInputLocked, showRelToast, scrollToEnd, close, setMood,
+        setChoices, setStatus, setContactBanner, setInputLocked, showRelToast, scrollToEnd, close, setMood, setSpeakAvailable,
         signal: lifetime.signal, isOpen: () => !closed,
     };
     current = api;

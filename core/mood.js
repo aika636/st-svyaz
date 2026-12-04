@@ -1,6 +1,7 @@
 import { readUpTo } from './read.js';
 
 const HOUR_MS = 60 * 60 * 1000;
+const ACTIVITY_INTERVAL_MS = HOUR_MS;
 const MAX_STRENGTH = 3;
 const EVENTS = {
     silence: { mood: -1 },
@@ -91,7 +92,7 @@ export function reconcileMood(views, now, id) {
 
 export function updateMood(state, views, activities, { now, strength, decayHours, silenceHours, names, excluded }) {
     const outgoing = views.filter(view => view.isUser);
-    const newestActivity = [...activities].sort((left, right) => (right.at ?? 0) - (left.at ?? 0));
+    const activityTimes = activities.map(activity => activity.at).filter(Number.isFinite).sort((left, right) => left - right);
     const readIds = readUpTo(views);
     const readIndex = outgoing.findLastIndex(view => readIds.has(view.id));
     const savedIndex = outgoing.findLastIndex(view => view.id === state?.outgoing?.id);
@@ -100,31 +101,36 @@ export function updateMood(state, views, activities, { now, strength, decayHours
     const cursor = start <= savedIndex ? state?.outgoing : outgoingCursor(outgoing.slice(0, start + 1), now);
     let since = cursor?.at ? Math.max(cursor.at, timestamp(state?.reconciledAt)) : 0;
     let result = { ...state, outgoing: cursor };
+    let activityIndex = 0;
     const silenceMs = silenceHours * HOUR_MS;
+
+    function apply(event, at) {
+        result = applyMoodEvent(result, event, { at: Math.max(at, timestamp(result.updatedAt)), strength, decayHours });
+    }
 
     function checkGap(until) {
         if (!since || until <= since) return;
-        if (result.silenceSince !== since && until - since >= silenceMs) {
-            result = applyMoodEvent(result, 'silence', { at: until, strength, decayHours });
-            result.silenceSince = since;
+        while (activityIndex < activityTimes.length && activityTimes[activityIndex] <= until) {
+            const at = activityTimes[activityIndex];
+            activityIndex += 1;
+            if (at <= since || at < timestamp(result.activityAt, -Infinity) + ACTIVITY_INTERVAL_MS) continue;
+            apply('activity', at);
+            result.activityAt = at;
         }
-        const after = Math.max(since, timestamp(result.activityAt));
-        const activity = newestActivity.find(item => item.at > after && item.at <= until);
-        if (activity) {
-            result = applyMoodEvent(result, 'activity', { at: until, strength, decayHours });
-            result.activityAt = activity.at;
+        if (result.silenceSince !== since && until - since >= silenceMs) {
+            apply('silence', until);
+            result.silenceSince = since;
         }
     }
 
     for (const view of outgoing.slice(start + 1)) {
         const at = Math.max(since, timestamp(state?.reconciledAt), view.ts == null ? now : Math.min(view.ts, now));
         checkGap(at);
-        const options = { at, strength, decayHours };
         if (WARM_WORDS.test(view.text) || WARM_EMOJI.test(view.text)) {
-            result = applyMoodEvent(result, 'warmth', options);
+            apply('warmth', at);
         }
         if (mentionedName(view.text, names, [...excluded, view.name])) {
-            result = applyMoodEvent(result, 'mention', options);
+            apply('mention', at);
         }
         since = at;
         result.outgoing = { id: view.id, at };

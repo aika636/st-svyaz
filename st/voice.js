@@ -1,7 +1,7 @@
-import { debitVoice, supportsVoiceMp3, voiceConfig, voiceFileName, voiceFileUrl, voiceModel, voiceRequest,
-    VOICE_FORMAT_ERROR } from '../core/voice.js';
+import { debitVoice, pcmToWav, voiceConfig, voiceFileName, voiceFileUrl, voiceNoteFileName, voiceRequest } from '../core/voice.js';
 import { accountKey, checkProactiveAccount } from './account.js';
 import { withBrowserLock } from './browser-lock.js';
+import { newMessageId } from './chatstore.js';
 import { getCtx, refreshVoiceSettings, voiceSettingsCurrent, log } from './ctx.js';
 
 const SPEECH_TIMEOUT_MS = 60_000;
@@ -11,21 +11,7 @@ const BASE64_CHUNK_BYTES = 8192;
 const MAX_LOCAL_VOICES = 8;
 const activeVoices = new Set();
 const localVoices = new Map();
-let channel;
-
-function voiceChannel() {
-    if (globalThis.window && globalThis.BroadcastChannel) channel ??= new BroadcastChannel(accountKey('svyaz-voices'));
-    return channel;
-}
-
-export function listenVoiceChanges(callback, signal) {
-    voiceChannel()?.addEventListener('message', ({ data }) => callback(data), { signal });
-}
-
-export function notifyVoiceChange(avatar) {
-    voiceChannel()?.postMessage(avatar);
-}
-
+const localSpeeches = new Map();
 export const isVoiceRunningHere = id => activeVoices.has(id);
 
 export async function withVoiceJob(id, work) {
@@ -48,7 +34,7 @@ function readSpend(storageKey) {
 }
 
 export function voiceAvailable(settings, avatar) {
-    if (!voiceSettingsCurrent(settings) || !supportsVoiceMp3(voiceModel(settings, avatar))) return false;
+    if (!voiceSettingsCurrent(settings)) return false;
     const config = voiceConfig(settings, avatar);
     if (!config) return false;
     try {
@@ -56,6 +42,12 @@ export function voiceAvailable(settings, avatar) {
     } catch {
         return false;
     }
+}
+
+function audioExtension(type) {
+    const mime = type.split(';')[0].trim().toLowerCase();
+    if (['audio/mpeg', 'audio/x-mpeg', 'audio/mp3', 'audio/x-mp3'].includes(mime)) return 'mp3';
+    if (['audio/wav', 'audio/wave', 'audio/x-wav', 'audio/vnd.wave'].includes(mime)) return 'wav';
 }
 
 export async function synthesizeSpeech(config, request) {
@@ -69,7 +61,11 @@ export async function synthesizeSpeech(config, request) {
             redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store',
         });
         if (!response.ok) throw new VoiceError(`API вернул HTTP ${response.status}.`);
-        if (!/^audio\//i.test(response.headers.get('content-type') ?? '')) {
+        const type = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+        const extension = audioExtension(type);
+        const rawPcm = !extension && request.response_format === 'pcm'
+            && ['', 'audio/pcm', 'audio/x-pcm', 'audio/raw', 'application/octet-stream'].includes(type);
+        if (!extension && !rawPcm) {
             throw new VoiceError('В ответе API нет аудио.');
         }
         if (Number(response.headers.get('content-length')) > MAX_AUDIO_BYTES) {
@@ -77,7 +73,9 @@ export async function synthesizeSpeech(config, request) {
         }
         const blob = await response.blob();
         if (!blob.size || blob.size > MAX_AUDIO_BYTES) throw new VoiceError('Неподходящий размер аудио.');
-        return blob;
+        if (extension) return blob;
+        if (blob.size < 2) throw new VoiceError('Неподходящий размер аудио.');
+        return new Blob([pcmToWav(new Uint8Array(await blob.arrayBuffer()))], { type: 'audio/wav' });
     } catch (error) {
         if (controller.signal.aborted) throw new VoiceError('Истекло время ожидания аудио.');
         // Произвольные ошибки fetch и тело ответа могут содержать ключ или текст сообщения.
@@ -90,19 +88,20 @@ export async function synthesizeSpeech(config, request) {
 
 export class VoiceError extends Error {}
 
-export async function requestVoice(avatar, text, emotion, canStart) {
+async function reserveVoice(avatar, text, emotion, checkMessage) {
     let reserving;
     try {
         reserving = await withBrowserLock('svyaz-voice-spend', 'voice-spend', async () => {
             const settings = await refreshVoiceSettings().catch(() => {
                 throw new VoiceError('Не удалось подтвердить актуальные настройки голосовых.');
             });
-            if (!supportsVoiceMp3(voiceModel(settings, avatar))) throw new VoiceError(VOICE_FORMAT_ERROR);
             const config = voiceConfig(settings, avatar);
             if (!config) throw new VoiceError('Проверьте настройки голосовых и лимит.');
             const request = voiceRequest(config.model, text, emotion, config.profile);
             if (!request) throw new VoiceError('В сообщении нет текста для озвучивания.');
-            if (canStart && !await canStart()) throw new VoiceError('Сообщение изменилось или удалено.');
+            const target = checkMessage ? await checkMessage() : true;
+            if (!target) throw new VoiceError('Сообщение изменилось или удалено.');
+            if (target.url) return { target };
             if (!voiceSettingsCurrent(settings)) throw new VoiceError('Настройки голосовых изменились.');
             const storageKey = accountKey('svyaz-voice-spend');
             const next = debitVoice(readSpend(storageKey), config.limit);
@@ -111,14 +110,19 @@ export async function requestVoice(avatar, text, emotion, canStart) {
             const audio = synthesizeSpeech(config, request);
             // Учет окончен, блокировка освобождается до получения звука.
             void audio.catch(() => {});
-            return { audio };
+            return { audio, target };
         }, { required: true });
     } catch (error) {
         if (error instanceof VoiceError) throw error;
         throw new VoiceError('Не удалось подготовить синтез голосового.');
     }
     if (!reserving) throw new VoiceError('Лимит голосовых на сегодня исчерпан или учёт недоступен.');
-    return reserving.audio;
+    return reserving;
+}
+
+export async function requestVoice(avatar, text, emotion, canStart) {
+    const { audio } = await reserveVoice(avatar, text, emotion, canStart);
+    return audio;
 }
 
 async function audioBase64(blob) {
@@ -130,8 +134,21 @@ async function audioBase64(blob) {
     return btoa(chunks.join(''));
 }
 
-export async function uploadVoice(id, blob, ext = 'mp3') {
-    const name = voiceFileName(id, ext);
+export async function uploadVoice(id, blob, textHash) {
+    const extension = audioExtension(blob.type);
+    if (!extension) return;
+    return uploadAudio(voiceFileName(id, extension, textHash), blob);
+}
+
+export async function uploadUserVoice(id, blob) {
+    if (!blob) return null;
+    const mime = blob.type.split(';')[0].trim().toLowerCase();
+    const ext = audioExtension(mime) ?? (mime.endsWith('/ogg') ? 'ogg' : 'webm');
+    const url = await uploadAudio(voiceNoteFileName(id, ext), blob);
+    return url ? { url, ext } : null;
+}
+
+async function uploadAudio(name, blob) {
     if (!name) return;
     await checkProactiveAccount(getCtx());
     const response = await fetch('/api/files/upload', {
@@ -141,15 +158,46 @@ export async function uploadVoice(id, blob, ext = 'mp3') {
     });
     if (!response.ok) return;
     const { path } = await response.json();
-    if (voiceFileUrl(path, id, location.origin, ext)) return `/user/files/${name}`;
+    const expected = `/user/files/${name}`;
+    if (path === expected || path === location.origin + expected) return expected;
 }
 
-export async function uploadUserVoice(id, blob) {
-    if (!blob) return null;
-    const mime = String(blob.type || '').toLowerCase();
-    const ext = mime.includes('ogg') ? 'ogg' : mime.includes('wav') ? 'wav' : mime.includes('mp3') || mime.includes('mpeg') ? 'mp3' : 'webm';
-    const url = await uploadVoice(id, blob, ext);
-    return url ? { url, ext } : null;
+export async function speakMessage(conv, view) {
+    const jobId = view.speakId ?? JSON.stringify([conv.key, view.id]);
+    const job = await withVoiceJob(jobId, async () => {
+        const target = await conv.readSpeak(view);
+        if (!target) throw new VoiceError('Сообщение изменилось или удалено.');
+        const { textHash } = target;
+        const cacheKey = accountKey(JSON.stringify([conv.key, jobId, view.speakSendDate, textHash]));
+        if (target.url) {
+            localSpeeches.delete(cacheKey);
+            return target.url;
+        }
+        let audio = localSpeeches.get(cacheKey);
+        if (!audio) {
+            const reserved = await reserveVoice(conv.avatar, view.text, '', () => conv.readSpeak(view));
+            if (reserved.target.url) return reserved.target.url;
+            audio = { fileId: newMessageId(), blob: await reserved.audio };
+            if (localSpeeches.size >= MAX_LOCAL_VOICES) localSpeeches.delete(localSpeeches.keys().next().value);
+            localSpeeches.set(cacheKey, audio);
+        }
+        if (!audio.path) {
+            const current = await conv.readSpeak(view);
+            if (!current) throw new VoiceError('Сообщение изменилось или удалено.');
+            if (current.url) {
+                localSpeeches.delete(cacheKey);
+                return current.url;
+            }
+            audio.path = await uploadVoice(audio.fileId, audio.blob, textHash).catch(() => undefined);
+            if (!audio.path) throw new VoiceError('Не удалось загрузить озвучку в файлы SillyTavern.');
+        }
+        const url = await conv.saveSpeak(view, audio.fileId, audio.path);
+        if (!url) throw new VoiceError('Сообщение изменилось или удалено.');
+        localSpeeches.delete(cacheKey);
+        return url;
+    });
+    if (!job) throw new VoiceError('Озвучивание уже выполняется или блокировка недоступна.');
+    return job;
 }
 
 function forgetLocalVoice(id) {

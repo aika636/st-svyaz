@@ -1,4 +1,4 @@
-import { voiceOf } from './voice.js';
+import { isSpeakableText, voiceOf } from './voice.js';
 import { parseSendDate } from './time.js';
 import { generatedPhotoUrl, userImageUrl } from './image-path.js';
 import { hasFileAttachments, isEmptyPhotoMessage, photoOf } from './character-photo.js';
@@ -83,13 +83,15 @@ export function toView(m, id, origin) {
     const photo = displayedPhoto(m, origin);
     const voice = voiceOf(m, origin);
     const fileNames = fileNamesOf(m);
+    const storedId = messageId(m);
     return {
-        id: messageId(m) ?? id,
+        id: storedId ?? id,
         isUser: !!m.is_user,
         name: typeof m.name === 'string' ? m.name : '',
         text: typeof m.mes === 'string' ? m.mes : '',
         images: imagesOf(m, origin),
         ts: parseSendDate(m.send_date),
+        ...(isSpeakableText(m) && { canSpeak: true, speakId: storedId, speakPosition: id, speakSendDate: m.send_date }),
         ...((typeof replyTo === 'string' || Number.isInteger(replyTo)) && { replyTo }),
         ...(typeof caption === 'string' && caption.trim() && { caption: caption.trim() }),
         ...(forward?.text && {
@@ -99,7 +101,8 @@ export function toView(m, id, origin) {
                 text: String(forward.text),
             },
         }),
-        ...(photo && { photo: { prompt: photo.prompt, state: photo.state } }),
+        ...(photo && { photo: { prompt: photo.prompt, state: photo.state,
+            ...(photo.attemptId && { startedAt: photo.startedAt, attemptId: photo.attemptId }) } }),
         ...(voice && { voice: { state: voice.state, emo: voice.emo, startedAt: voice.startedAt,
             attemptId: voice.attemptId, ...(voice.url && { url: voice.url }) } }),
         ...(proactive && { proactive }),
@@ -124,12 +127,13 @@ export function toViews(msgs, origin) {
 
 export function sameMessageView(view, other) {
     return !!other && other.id === view.id && other.isUser === view.isUser && other.name === view.name
-        && other.text === view.text && other.ts === view.ts && other.replyTo === view.replyTo
+        && other.text === view.text && other.ts === view.ts && other.replyTo === view.replyTo && other.canSpeak === view.canSpeak
         && JSON.stringify(other.images) === JSON.stringify(view.images)
         && JSON.stringify(other.fileNames) === JSON.stringify(view.fileNames)
         && JSON.stringify(other.forward) === JSON.stringify(view.forward)
         && other.voice?.state === view.voice?.state && other.voice?.url === view.voice?.url
         && other.voice?.attemptId === view.voice?.attemptId
         && other.voice?.unsaved === view.voice?.unsaved && other.voice?.emo === view.voice?.emo
-        && other.photo?.state === view.photo?.state && other.photo?.prompt === view.photo?.prompt;
+        && other.photo?.state === view.photo?.state && other.photo?.prompt === view.photo?.prompt
+        && other.photo?.startedAt === view.photo?.startedAt && other.photo?.attemptId === view.photo?.attemptId;
 }

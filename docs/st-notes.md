@@ -6,6 +6,7 @@
 - `POST /api/chats/get` `{avatar_url, file_name}` (без `.jsonl`) -> массив `[заголовок, ...сообщения]`; для отсутствующего файла `[]`, при отсутствии каталога — `{}` (и каталог создаётся).
 - `POST /api/chats/save` `{avatar_url, file_name, chat, force}` пишет файл целиком; проверка целостности (`chat_metadata.integrity` в заголовке) пропускается при `force: true` или отсутствии поля.
 - Контекст: `getRequestHeaders`, `characters`, `characterId` (строка, может быть `undefined`), `groupId`, `name1` — доступны.
+- В `public/index.html` ST 1.19.0 ряд действий карточки находится в `#form_create #avatar_controls .form_create_bottom_buttons_block`. В `public/script.js` редактор выставляет форме `actiontype="editcharacter"` и отправляет `CHARACTER_EDITOR_OPENED` с индексом карточки. Форма создания использует `actiontype="createcharacter"`; у группы свой блок правой панели. Проверено по исходникам.
 - При открытии чата `CHAT_CHANGED` передаёт текущий ID без `.jsonl`. `getCurrentChatId()` возвращает активный ID.
 - `MESSAGE_SENT` обычного личного чата приходит после `saveChatConditional()`. `MESSAGE_RECEIVED` может прийти до сохранения. Для настроения «Связь» инвалидирует кэш дат по этим событиям и может взять `send_date` последней реплики открытого обычного чата прямо из `ctx.chat`.
 - `timestampToMoment` читает старый формат ST `2024-07-12@01h31m37s123ms` как UTC. Такой же разбор используется для дат сообщений и отметок активности в «Связи».
@@ -60,7 +61,7 @@
 Проверено чтением `public/scripts/chats.js`, `src/endpoints/files.js`, `src/constants.js` и `src/users.js` в ST 1.19.0.
 
 - `uploadFileAttachment` посылает `POST /api/files/upload` с `getRequestHeaders()` и JSON `{ name, data }`. Поле `data` содержит чистый base64. Сервер проверяет имя и атомарно записывает декодированный файл в каталог файлов текущего аккаунта (`user/files`). Ответ содержит `{ path }`, путь относительно корня данных аккаунта, с ведущим слешем.
-- `/user/files/*` обслуживается из каталога файлов текущего аккаунта. «Связь» принимает путь только к ожидаемому имени `svyaz-<svyazId>.mp3` на origin своей страницы и записывает относительный путь в `extra.media` с типом `audio`. Уже загруженный файл воспроизводится без TTS API.
+- `/user/files/*` обслуживается из каталога файлов текущего аккаунта. «Связь» принимает путь только к ожидаемому имени на origin своей страницы. Для голосовых это `svyaz-<svyazId>.mp3` или `.wav` в `extra.media` с типом `audio`. Для озвучивания текста используется `svyaz-<fileId>-speak-<textHash>.mp3` или `.wav` в `extra.svyazSpeak`. Уже загруженный файл воспроизводится без TTS API.
 
 ### Сохранение настроек ST
 

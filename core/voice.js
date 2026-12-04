@@ -1,6 +1,12 @@
 import { dayKey } from './time.js';
+import { hasFileAttachments } from './character-photo.js';
 
 export const VOICE_SPEED = Object.freeze({ min: 0.25, max: 4 });
+export const SPEECH_PCM_SAMPLE_RATE = 24_000;
+const WAV_HEADER_BYTES = 44;
+const PCM_SAMPLE_BYTES = 2;
+const SPEECH_FILE_EXTENSIONS = ['mp3', 'wav'];
+const VOICE_NOTE_EXTENSIONS = ['webm', 'ogg', ...SPEECH_FILE_EXTENSIONS];
 const MAX_INPUT_CHARS = 500;
 const MAX_EMOTION_CHARS = 48;
 const FISH = /^fish-audio\//i;
@@ -28,7 +34,6 @@ const PCM_ONLY_MODELS = new Set([
     'heygen/heygen-voice-1-turbo',
 ]);
 export const VOICE_ATTEMPT_MS = 3 * 60_000;
-export const VOICE_FORMAT_ERROR = 'Модель не поддерживает MP3';
 const VOICE_STATES = ['pending', 'done', 'failed'];
 
 const trimmed = value => typeof value === 'string' ? value.trim() : '';
@@ -110,10 +115,9 @@ export function voiceEmotion(value) {
 }
 
 export function voiceRequest(model, text, emo, profile) {
-    if (!supportsVoiceMp3(model)) return;
     const input = cleanVoiceText(text);
     if (!input) return;
-    const request = { model, input, voice: profile.voice, response_format: 'mp3' };
+    const request = { model, input, voice: profile.voice, response_format: supportsVoiceMp3(model) ? 'mp3' : 'pcm' };
     const emotion = voiceEmotion(emo);
     if (emotion && FISH.test(model)) request.input = limitVoiceText(`(${emotion}) ${input}`);
     else if (emotion && ELEVEN_TAGS.test(model)) request.input = limitVoiceText(`[${emotion}] ${input}`);
@@ -127,24 +131,78 @@ export function voiceRequest(model, text, emo, profile) {
     return request;
 }
 
-export function voiceFileName(id, ext = 'mp3') {
-    const safeExt = /^(?:mp3|webm|ogg|wav)$/i.test(String(ext || '')) ? String(ext).toLowerCase() : 'mp3';
-    if (typeof id === 'string' && /^[a-z\d_-]+$/i.test(id)) return `svyaz-${id}.${safeExt}`;
+export function pcmToWav(bytes, sampleRate = SPEECH_PCM_SAMPLE_RATE) {
+    const dataBytes = bytes.length - bytes.length % PCM_SAMPLE_BYTES;
+    const wav = new Uint8Array(WAV_HEADER_BYTES + dataBytes);
+    const header = new DataView(wav.buffer);
+    header.setUint32(0, 0x52494646); // RIFF
+    header.setUint32(4, wav.length - 8, true);
+    header.setUint32(8, 0x57415645); // WAVE
+    header.setUint32(12, 0x666d7420); // fmt
+    header.setUint32(16, 16, true);
+    header.setUint16(20, 1, true); // PCM
+    header.setUint16(22, 1, true); // моно
+    header.setUint32(24, sampleRate, true);
+    header.setUint32(28, sampleRate * PCM_SAMPLE_BYTES, true);
+    header.setUint16(32, PCM_SAMPLE_BYTES, true);
+    header.setUint16(34, PCM_SAMPLE_BYTES * 8, true);
+    header.setUint32(36, 0x64617461); // data
+    header.setUint32(40, dataBytes, true);
+    wav.set(bytes.subarray(0, dataBytes), WAV_HEADER_BYTES);
+    return wav;
 }
 
-export function voiceFileUrl(value, id, origin, ext = 'mp3') {
-    const allowed = [ext, 'mp3', 'webm', 'ogg', 'wav'].map(e => voiceFileName(id, e)).filter(Boolean);
-    if (!allowed.length || !origin) return;
-    for (const name of allowed) {
+function audioFileName(id, extension, textHash) {
+    if (typeof id !== 'string' || !id || /[^a-z\d_-]/i.test(id)) return;
+    if (textHash === undefined) return `svyaz-${id}.${extension}`;
+    if (typeof textHash === 'string' && textHash.length === 16 && !/[^a-f\d]/.test(textHash)) {
+        return `svyaz-${id}-speak-${textHash}.${extension}`;
+    }
+}
+
+export function voiceFileName(id, extension = 'mp3', textHash) {
+    if (SPEECH_FILE_EXTENSIONS.includes(extension)) return audioFileName(id, extension, textHash);
+}
+
+export function voiceNoteFileName(id, extension) {
+    if (VOICE_NOTE_EXTENSIONS.includes(extension)) return audioFileName(id, extension);
+}
+
+function matchingAudioUrl(value, id, origin, extensions, textHash) {
+    if (!origin) return;
+    for (const extension of extensions) {
+        const name = audioFileName(id, extension, textHash);
+        if (!name) return;
         const path = `/user/files/${name}`;
         if (value === path || value === origin + path) return origin + path;
     }
+}
+
+export function voiceFileUrl(value, id, origin, textHash) {
+    return matchingAudioUrl(value, id, origin, SPEECH_FILE_EXTENSIONS, textHash);
 }
 
 export function storedVoiceUrl(value, origin) {
     if (typeof value !== 'string' || value.trim() !== value || !origin) return;
     const path = value.startsWith(origin + '/') ? value.slice(origin.length) : value;
     if (/^\/user\/files\/svyaz-[a-z\d_-]+\.(?:mp3|webm|ogg|wav)$/i.test(path)) return origin + path;
+}
+
+export function isSpeakableText(message) {
+    const extra = message?.extra;
+    if (!message || message.is_user || message.is_system || typeof message.mes !== 'string'
+        || extra?.image || hasFileAttachments(message)) return false;
+    const media = extra?.media;
+    return (media == null || (Array.isArray(media) && !media.length)) && !voiceOf(message) && Boolean(cleanVoiceText(message.mes));
+}
+
+export function speakTextHash(text) {
+    // FNV-1a по UTF-16 даёт одинаковый ключ кэша на HTTP и HTTPS.
+    let hash = 0xcbf29ce484222325n;
+    for (let index = 0; index < text.length; index += 1) {
+        hash = BigInt.asUintN(64, (hash ^ BigInt(text.charCodeAt(index))) * 0x100000001b3n);
+    }
+    return hash.toString(16).padStart(16, '0');
 }
 
 export function voiceOf(message, origin) {
@@ -164,7 +222,9 @@ export function voiceOf(message, origin) {
     }
     if (!Array.isArray(media) || media.length !== 1 || media[0]?.type !== 'audio') return;
     if (message.is_user ? media[0].source !== 'upload' && media[0].source !== 'generated' : media[0].source !== 'generated') return;
-    const url = voiceFileUrl(media[0].url, extra.svyazId, origin, voice.ext);
+    const url = message.is_user
+        ? matchingAudioUrl(media[0].url, extra.svyazId, origin, VOICE_NOTE_EXTENSIONS)
+        : voiceFileUrl(media[0].url, extra.svyazId, origin);
     if (url) return { ...voice, url };
 }
 

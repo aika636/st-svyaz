@@ -1,6 +1,6 @@
-import { messageId, sameMessageView, toViews } from '../core/message.js';
-import { hasPhotoSlot, isEmptyPhotoMessage, photoOf } from '../core/character-photo.js';
-import { voiceAttemptActive, voiceFileUrl, voiceOf } from '../core/voice.js';
+import { messageId, sameMessageView, toView, toViews } from '../core/message.js';
+import { hasPhotoSlot, isEmptyPhotoMessage, photoAttemptActive, photoOf } from '../core/character-photo.js';
+import { isSpeakableText, speakTextHash, voiceAttemptActive, voiceFileUrl, voiceOf } from '../core/voice.js';
 import { pendingForSummary } from '../core/memory.js';
 import { readUpTo } from '../core/read.js';
 import { debitProactive, proactiveHistory, recentProactiveSpend, refundProactive } from '../core/proactive.js';
@@ -406,9 +406,8 @@ function conversationFor(avatar, file, chat) {
     async function quotaHasSlot(ownPhotoId) {
         const activeIds = await activePhotoIds();
         if (!activeIds) return false;
-        activeIds.delete(ownPhotoId);
         const limit = photoLimitInContext({ avatar, file });
-        return hasPhotoSlot(messages, limit, activeIds);
+        return hasPhotoSlot(messages, limit, activeIds, Date.now(), ownPhotoId);
     }
 
     async function canReservePhoto(retryPhotoId) {
@@ -430,6 +429,7 @@ function conversationFor(avatar, file, chat) {
     }
 
     function unchangedEmptyPhoto(expected) {
+        // Снимок включает attemptId, поэтому запоздалый результат не заменит повтор.
         const current = unchangedMessage(expected);
         if (current && isEmptyPhotoMessage(current)) return current;
     }
@@ -449,19 +449,34 @@ function conversationFor(avatar, file, chat) {
         });
     }
 
-    function canStartPhoto(expected) {
-        return withFreshFile(() => {
-            if (photoOf(unchangedEmptyPhoto(expected))?.state !== 'pending') return false;
-            return quotaHasSlot(messageId(expected));
-        });
+    async function startPhoto(expected) {
+        let started;
+        try {
+            const wrote = await replacePhoto(expected, async current => {
+                const photo = photoOf(current);
+                if (photo?.state !== 'pending' || !await quotaHasSlot(messageId(current))) return;
+                const svyazPhoto = { ...photo, startedAt: Date.now(), attemptId: photo.attemptId || newMessageId() };
+                started = { ...current, extra: { ...current.extra, svyazPhoto } };
+                return started;
+            });
+            if (wrote) return started;
+        } catch (error) {
+            // POST мог сохранить новый срок без подтверждения.
+            if (started && await conversation.refresh().catch(() => false) && unchangedEmptyPhoto(started)) return started;
+            throw error;
+        }
     }
 
     async function retryPhoto(id) {
-        const current = messages.find(message => messageId(message) === id);
-        const photo = current && photoOf(current);
-        if (!photo || photo.state === 'done') return;
-        const pending = { ...current, extra: { ...current.extra, svyazPhoto: { prompt: photo.prompt, state: 'pending' } } };
-        const wrote = await replacePhoto(current, async () => await canReservePhoto(id) && pending);
+        const expected = messages.find(message => messageId(message) === id);
+        let pending;
+        const wrote = await replacePhoto(expected, async current => {
+            const photo = photoOf(current);
+            if (!photo || photo.state === 'done' || photoAttemptActive(photo) || !await canReservePhoto(id)) return;
+            const svyazPhoto = { prompt: photo.prompt, state: 'pending', startedAt: Date.now(), attemptId: newMessageId() };
+            pending = { ...current, extra: { ...current.extra, svyazPhoto } };
+            return pending;
+        });
         if (wrote) return pending;
     }
 
@@ -526,6 +541,76 @@ function conversationFor(avatar, file, chat) {
             if (valid) changed.extra.media = [{ url, type: 'audio', source: 'generated' }];
             return changed;
         });
+    }
+
+    function findSpeakMessage(view) {
+        const { speakId, speakPosition, speakSendDate } = view;
+        if (!speakId) {
+            const message = messages[speakPosition];
+            if (!message || messageId(message) || message.send_date !== speakSendDate) return;
+            const current = toView(message, speakPosition, location.origin);
+            if (current?.canSpeak && sameMessageView(view, current)) return message;
+            return;
+        }
+        // Если ST скопировал ID, дата защищает от записи в другую строку после удаления оригинала.
+        let closest;
+        let distance = Infinity;
+        for (const [index, message] of messages.entries()) {
+            if (messageId(message) !== speakId || message.send_date !== speakSendDate
+                || message.mes !== view.text || !isSpeakableText(message)) continue;
+            const offset = Math.abs(index - speakPosition);
+            if (offset >= distance) continue;
+            closest = message;
+            distance = offset;
+        }
+        return closest;
+    }
+
+    function cachedSpeakUrl(message, textHash) {
+        const cached = message.extra?.svyazSpeak;
+        if (cached?.textHash !== textHash) return;
+        return voiceFileUrl(cached.path, cached.fileId ?? messageId(message), location.origin, textHash);
+    }
+
+    function copySpeakUrl(view, textHash) {
+        if (!view.speakId) return;
+        for (const copy of messages) {
+            if (messageId(copy) !== view.speakId || copy.mes !== view.text || !isSpeakableText(copy)) continue;
+            const url = cachedSpeakUrl(copy, textHash);
+            if (url) return url;
+        }
+    }
+
+    function speakTarget(view) {
+        const message = findSpeakMessage(view);
+        if (!message) return;
+        const textHash = speakTextHash(message.mes);
+        const url = cachedSpeakUrl(message, textHash) || copySpeakUrl(view, textHash);
+        return { message, textHash, url };
+    }
+
+    function readSpeak(view) {
+        return withFreshFile(async () => {
+            const target = speakTarget(view);
+            if (!target || await fileIsOpenInTavern({ file, avatar })) return;
+            const { textHash, url } = target;
+            return { textHash, url };
+        });
+    }
+
+    async function saveSpeak(view, fileId, path) {
+        let url;
+        await mergeFile(() => {
+            const target = speakTarget(view);
+            if (!target) return;
+            const { message, textHash } = target;
+            url = target.url || voiceFileUrl(path, fileId, location.origin, textHash);
+            if (!url || target.url) return;
+            const extra = { ...message.extra, svyazSpeak: { path, textHash, fileId } };
+            const updated = { ...message, extra };
+            return { messages: messages.map(entry => entry === message ? updated : entry) };
+        });
+        return url;
     }
 
     function memory() {
@@ -689,9 +774,9 @@ function conversationFor(avatar, file, chat) {
                 requireOpen();
                 return hasReplyPhotoSlot();
             },
-            canStartPhoto(expected) {
+            startPhoto(expected) {
                 requireOpen();
-                return canStartPhoto(expected);
+                return startPhoto(expected);
             },
             finishPhoto(expected, url, generatedAt = Date.now()) {
                 requireOpen();
@@ -712,6 +797,14 @@ function conversationFor(avatar, file, chat) {
             finishVoice(expected, url) {
                 requireOpen();
                 return finishVoice(expected, url);
+            },
+            readSpeak(view) {
+                requireOpen();
+                return readSpeak(view);
+            },
+            saveSpeak(view, fileId, path) {
+                requireOpen();
+                return saveSpeak(view, fileId, path);
             },
             memory() {
                 requireOpen();

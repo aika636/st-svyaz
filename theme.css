@@ -1,6 +1,6 @@
 /* Палитры, геометрия, фоновые текстуры и диегетический декор 9 тем «Связи» */
 .svz-app,
-.svz-screen:not(.svz-screen--embedded),
+.svz-screen:where(:not(.svz-screen--embedded)),
 .svz-fab,
 .svz-splash,
 .svz-notify-banner {
@@ -92,9 +92,8 @@
     --svz-bg-image:
         url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220' viewBox='0 0 220 220'%3E%3Cg fill='none' stroke='%236ab2f2' stroke-opacity='0.068' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M24 38l22-8-6 21-6-7-10-6z'/%3E%3Ccircle cx='126' cy='34' r='10'/%3E%3Cpath d='M121 34h10M126 29v10'/%3E%3Cpath d='M180 42c6-9 20-9 26 0-6 9-20 9-26 0z'/%3E%3Cpath d='M44 128c-8-10-20-2-20 10 0 11 20 22 20 22s20-11 20-22c0-12-12-20-20-10z'/%3E%3Cpath d='M104 94l4 9 9 4-9 4-4 9-4-9-9-4 9-4z'/%3E%3Cpath d='M168 118l16 0m-8-8v16m-10 38a16 16 0 1 1 20 16'/%3E%3Crect x='26' y='178' width='24' height='16' rx='4'/%3E%3Cpath d='M110 178l10-16 10 16z'/%3E%3Ccircle cx='186' cy='182' r='6'/%3E%3C/g%3E%3C/svg%3E"),
         radial-gradient(circle at 15% 18%, rgb(38 112 184 / 16%), transparent 46%),
-        radial-gradient(circle at 86% 84%, rgb(54 105 155 / 14%), transparent 48%),
-        #0e1621;
-    --svz-bg-size: 220px 220px, cover, cover, auto;
+        radial-gradient(circle at 86% 84%, rgb(54 105 155 / 14%), transparent 48%);
+    --svz-bg-size: 220px 220px, cover, cover;
     --svz-sidebar-bg: #17212b;
     --svz-surface: #17212b;
     --svz-surface-hover: #202b36;
@@ -457,7 +456,7 @@
     --svz-bg: #070a11;
     --svz-bg-image:
         radial-gradient(ellipse at 54% 50%, rgb(8 11 18 / 66%) 0%, rgb(8 11 18 / 46%) 55%, rgb(5 7 12 / 24%) 100%),
-        url('./assets/themes/f2f-bg.jpg');
+        url('./assets/themes/f2f-bg.webp');
     --svz-bg-size: cover, cover;
     --svz-bg-position: center, center;
     --svz-sidebar-bg: #0a0e16;
