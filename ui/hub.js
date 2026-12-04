@@ -45,6 +45,18 @@ function el(tag, cls, attrs) {
     return n;
 }
 
+function textEl(tag, cls, text) {
+    const node = el(tag, cls);
+    node.textContent = text;
+    return node;
+}
+
+function contactOptionInfo(name, details) {
+    const info = el('div', 'svz-cp-opt-info');
+    info.append(textEl('strong', '', name), textEl('span', '', details));
+    return info;
+}
+
 function iconBtn(cls, label, svg) {
     const b = el('button', `svz-hub-ibtn ${cls || ''}`, { type: 'button', 'aria-label': label, title: label });
     b.innerHTML = svg;
@@ -136,7 +148,9 @@ export async function openHub(opts = {}) {
         ['themes', 'Темы', ICONS.palette],
     ]) {
         const b = el('button', `svz-sb-bnav ${id === 'dialogs' ? 'active' : ''}`, { type: 'button', 'data-tab': id });
-        b.innerHTML = `<span class="svz-sb-tab-ico">${iconSvg}</span><span>${label}</span>`;
+        const icon = el('span', 'svz-sb-tab-ico');
+        icon.innerHTML = iconSvg;
+        b.append(icon, textEl('span', '', label));
         b.addEventListener('click', () => switchSidebarTab(id));
         tabMap.set(id, b);
         navTabs.append(b);
@@ -301,12 +315,9 @@ export async function openHub(opts = {}) {
             const stg = relationshipStage(rel);
             const isProactive = s.proactiveEnabled && s.proactiveChars.includes(ch.avatar);
             const row = el('button', `svz-cp-opt ${ch.avatar === hostAvatar ? 'active' : ''}`, { type: 'button' });
-            row.innerHTML = `
-                <img class="svz-cp-opt-av" src="${avatarSrc(ch.avatar)}" alt="" loading="lazy">
-                <div class="svz-cp-opt-info">
-                    <strong>${ch.name}</strong>
-                    <span>${stg.emoji} ${stg.label} · ♥ ${rel.affection}${isProactive ? ' · ⚡ сам пишет' : ''}</span>
-                </div>`;
+            const avatar = el('img', 'svz-cp-opt-av', { src: avatarSrc(ch.avatar), alt: '', loading: 'lazy' });
+            const details = `${stg.emoji} ${stg.label} · ♥ ${rel.affection}${isProactive ? ' · ⚡ сам пишет' : ''}`;
+            row.append(avatar, contactOptionInfo(ch.name, details));
             row.addEventListener('click', () => selectHostChar(ch.avatar));
             cpList.append(row);
         }
@@ -384,7 +395,7 @@ export async function openHub(opts = {}) {
         const avWrap = el('div', 'svz-dialog-av-wrap');
         const fallback = el('span', 'svz-dialog-av-fallback');
         fallback.textContent = String(title || '?').trim().slice(0, 1).toUpperCase();
-        if (color) fallback.style.background = color;
+        if (color) fallback.style.backgroundColor = color;
         avWrap.append(fallback);
         if (avatarUrl) {
             const img = el('img', 'svz-dialog-av', { src: avatarUrl, alt: '', loading: 'lazy' });
@@ -564,9 +575,10 @@ export async function openHub(opts = {}) {
         }
 
         const invite = el('div', 'svz-story-invite');
-        invite.innerHTML = `
-            <strong>🎭 Сюжетная история · ${ch.name}</strong>
-            <p>Запустите ролевой сюжет с живыми контактами, целями и пересылкой сообщений внутри мира ${ch.name}.</p>`;
+        invite.append(
+            textEl('strong', '', `🎭 Сюжетная история · ${ch.name}`),
+            textEl('p', '', `Запустите ролевой сюжет с живыми контактами, целями и пересылкой сообщений внутри мира ${ch.name}.`),
+        );
         const startBtn = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
         startBtn.textContent = '🎬 Выбрать жанр и начать сюжет';
         startBtn.addEventListener('click', () => openStorySetup());
@@ -574,6 +586,38 @@ export async function openHub(opts = {}) {
         list.append(invite);
 
         sbBody.append(list);
+    }
+
+    function buildStoryCard(story, characterName) {
+        const card = el('div', 'svz-side-card');
+        const title = el('div', 'svz-side-row');
+        title.append(
+            textEl('strong', '', story.title || characterName),
+            textEl('span', 'svz-dialog-pin', genreMeta(story.genre).name),
+        );
+        card.append(title);
+        if (story.hook) card.append(textEl('p', 'svz-side-muted', story.hook));
+        if (story.objective) {
+            const quest = el('div', 'svz-quest-banner svz-quest-banner--inline');
+            const chapterTitle = story.chapterTitle ? ` · ${story.chapterTitle}` : '';
+            quest.append(
+                textEl('div', 'svz-quest-head', `🎯 Глава ${story.chapter}${chapterTitle}`),
+                textEl('div', 'svz-quest-text', story.objective),
+            );
+            card.append(quest);
+        }
+        const stats = el('div', 'svz-side-row', { style: 'font-size:12px;' });
+        const chapter = textEl('span', '', `Глава ${story.chapter}${story.lethalMode ? ' · 💀 Опасный режим' : ''}`);
+        const tensionLabel = textEl('span', '', 'Напряжение: ');
+        tensionLabel.append(textEl('b', '', `${story.tension}%`));
+        stats.append(chapter, tensionLabel);
+        const bar = el('div', 'svz-tension-bar');
+        const fill = el('span');
+        fill.style.width = `${story.tension}%`;
+        bar.append(fill);
+        card.append(stats, bar);
+        if (story.nextHint) card.append(textEl('div', 'svz-hint-box', `💡 Что делать сейчас: ${story.nextHint}`));
+        return card;
     }
 
     function renderStoryTab() {
@@ -584,7 +628,12 @@ export async function openHub(opts = {}) {
 
         if (st.mode !== 'story') {
             const box = el('div', 'svz-side-card');
-            box.innerHTML = `<h3>Сюжет не запущен</h3><p class="svz-side-muted">Сейчас идёт обычная переписка с <b>${ch.name}</b>. Выберите жанр, чтобы появились сюжетные НПС, общая цель и улики — причём каждый знает только свою переписку.</p>`;
+            const message = textEl('p', 'svz-side-muted', 'Сейчас идёт обычная переписка с ');
+            message.append(
+                textEl('b', '', ch.name),
+                '. Выберите жанр, чтобы появились сюжетные НПС, общая цель и улики — причём каждый знает только свою переписку.',
+            );
+            box.append(textEl('h3', '', 'Сюжет не запущен'), message);
             const go = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
             go.textContent = '🎬 Выбрать жанр и начать';
             go.addEventListener('click', () => openStorySetup());
@@ -594,20 +643,7 @@ export async function openHub(opts = {}) {
             return;
         }
 
-        const g = genreMeta(st.genre);
-        const card = el('div', 'svz-side-card');
-        card.innerHTML = `
-            <div class="svz-side-row"><strong>${st.title || ch.name}</strong><span class="svz-dialog-pin">${g.name}</span></div>
-            ${st.hook ? `<p class="svz-side-muted">${st.hook}</p>` : ''}
-            ${st.objective ? `<div class="svz-quest-banner svz-quest-banner--inline"><div class="svz-quest-head">🎯 Глава ${st.chapter}${st.chapterTitle ? ` · ${st.chapterTitle}` : ''}</div><div class="svz-quest-text">${st.objective}</div></div>` : ''}
-            <div class="svz-side-row" style="font-size:12px;"><span>Глава ${st.chapter}${st.lethalMode ? ' · 💀 Опасный режим' : ''}</span><span>Напряжение: <b>${st.tension}%</b></span></div>
-            <div class="svz-tension-bar"><span style="width:${st.tension}%"></span></div>`;
-        if (st.nextHint) {
-            const hintBox = el('div', 'svz-hint-box');
-            hintBox.textContent = `💡 Что делать сейчас: ${st.nextHint}`;
-            card.append(hintBox);
-        }
-        panel.append(card);
+        panel.append(buildStoryCard(st, ch.name));
 
         // Задания текущей главы
         if (st.tasks?.length) {
@@ -644,8 +680,16 @@ export async function openHub(opts = {}) {
             for (const npc of st.npcs) {
                 const row = el('div', 'svz-npc-dossier');
                 const openBtn = el('button', 'svz-npc-dossier-main', { type: 'button' });
-                const sTag = npcStateBadge(npc);
-                openBtn.innerHTML = `<strong>${npc.name} <span>· ${npc.role}${sTag ? ` · ${sTag}` : ''}</span></strong>${npc.bio ? `<small>${npc.bio}</small>` : ''}${npc.speechStyle ? `<small style="opacity:.75">Речь: ${npc.speechStyle}</small>` : ''}`;
+                const stateTag = npcStateBadge(npc);
+                const name = textEl('strong', '', `${npc.name} `);
+                name.append(textEl('span', '', `· ${npc.role}${stateTag ? ` · ${stateTag}` : ''}`));
+                openBtn.append(name);
+                if (npc.bio) openBtn.append(textEl('small', '', npc.bio));
+                if (npc.speechStyle) {
+                    const speech = textEl('small', '', `Речь: ${npc.speechStyle}`);
+                    speech.style.opacity = '0.75';
+                    openBtn.append(speech);
+                }
                 openBtn.addEventListener('click', () => openNpcDialog(ch, npc.id));
                 const callNpcBtn = el('button', 'svz-clue-del', { type: 'button', title: 'Позвонить' });
                 callNpcBtn.textContent = '📞';
@@ -806,6 +850,19 @@ export async function openHub(opts = {}) {
         sbBody.append(panel);
     }
 
+    function relationshipMeter(label, value, color) {
+        const meter = el('div', 'svz-rel-meter');
+        const row = el('div', 'svz-side-row', { style: 'font-size:12px;' });
+        row.append(textEl('span', '', label), textEl('b', '', `${value}/100`));
+        const bar = el('div', 'svz-rel-bar');
+        const fill = el('span');
+        fill.style.width = `${value}%`;
+        fill.style.backgroundColor = color;
+        bar.append(fill);
+        meter.append(row, bar);
+        return meter;
+    }
+
     function renderRelationTab() {
         const ch = getHostChar();
         const panel = el('div', 'svz-side-panel');
@@ -818,19 +875,15 @@ export async function openHub(opts = {}) {
 
         // 1. Карточка отношений и шкалы Близости / Доверия
         const relCard = el('div', 'svz-side-card');
-        relCard.innerHTML = `
-            <div class="svz-side-row">
-                <strong>${stg.emoji} ${stg.label}</strong>
-                <span class="svz-dialog-pin" style="color:${stg.color}">${ch.name}</span>
-            </div>
-            <div class="svz-rel-meter">
-                <div class="svz-side-row" style="font-size:12px;"><span>Близость</span><b>${rel.affection}/100</b></div>
-                <div class="svz-rel-bar"><span style="width:${rel.affection}%;background:#fb7185"></span></div>
-            </div>
-            <div class="svz-rel-meter">
-                <div class="svz-side-row" style="font-size:12px;"><span>Доверие</span><b>${rel.trust}/100</b></div>
-                <div class="svz-rel-bar"><span style="width:${rel.trust}%;background:#38bdf8"></span></div>
-            </div>`;
+        const header = el('div', 'svz-side-row');
+        const name = textEl('span', 'svz-dialog-pin', ch.name);
+        name.style.color = stg.color;
+        header.append(textEl('strong', '', `${stg.emoji} ${stg.label}`), name);
+        relCard.append(
+            header,
+            relationshipMeter('Близость', rel.affection, '#fb7185'),
+            relationshipMeter('Доверие', rel.trust, '#38bdf8'),
+        );
 
         const preRow = el('div', 'svz-rel-presets');
         for (const p of RELATIONSHIP_PRESETS) {
@@ -948,21 +1001,24 @@ export async function openHub(opts = {}) {
 
         const grid = el('div', 'svz-theme-gallery');
         for (const id of THEME_IDS) {
-            const t = THEMES[id];
-            const sw = (s.uiColorMode === 'light' && t.supportsLight) ? t.swatchLight : t.swatchDark;
+            const theme = THEMES[id];
+            const [firstColor, secondColor, accent] = (s.uiColorMode === 'light' && theme.supportsLight)
+                ? theme.swatchLight : theme.swatchDark;
             const card = el('button', `svz-tg-card ${s.uiTheme === id ? 'active' : ''}`, {
                 type: 'button',
                 'data-preview-theme': id,
             });
-            card.innerHTML = `
-                <div class="svz-tg-preview" style="background:linear-gradient(135deg, ${sw[0]}, ${sw[1]});">
-                    <span class="svz-tg-b1" style="background:${sw[0]};border-color:${sw[2]}44"></span>
-                    <span class="svz-tg-b2" style="background:${sw[2]};"></span>
-                </div>
-                <div class="svz-tg-meta">
-                    <strong>${t.short}</strong>
-                    <span>${t.tagline}</span>
-                </div>`;
+            const preview = el('div', 'svz-tg-preview');
+            preview.style.background = `linear-gradient(135deg, ${firstColor}, ${secondColor})`;
+            const firstBubble = el('span', 'svz-tg-b1');
+            firstBubble.style.backgroundColor = firstColor;
+            firstBubble.style.borderColor = `${accent}44`;
+            const secondBubble = el('span', 'svz-tg-b2');
+            secondBubble.style.backgroundColor = accent;
+            preview.append(firstBubble, secondBubble);
+            const info = el('div', 'svz-tg-meta');
+            info.append(textEl('strong', '', theme.short), textEl('span', '', theme.tagline));
+            card.append(preview, info);
             card.addEventListener('click', () => {
                 patchSettings({ uiTheme: id });
                 playUiSound(id, 'tap', getSettings().uiSounds);
@@ -1402,7 +1458,7 @@ export async function openHub(opts = {}) {
         const gGrid = el('div', 'svz-genre-grid');
         for (const g of STORY_GENRES.filter(item => item.id !== 'normal')) {
             const card = el('button', `svz-genre-card ${setupGenre === g.id ? 'active' : ''}`, { type: 'button' });
-            card.innerHTML = `<strong>${g.name}</strong><span>${g.desc}</span>`;
+            card.append(textEl('strong', '', g.name), textEl('span', '', g.desc));
             card.addEventListener('click', () => {
                 setupGenre = g.id;
                 renderStorySetup();
@@ -1635,7 +1691,9 @@ export async function openHub(opts = {}) {
 
         const rawSnippet = String(view.text || view.forward?.text || view.caption || '').trim();
         const preview = el('div', 'svz-fwd-preview');
-        preview.innerHTML = `<span class="svz-fwd-from">От: ${view.isUser ? 'Ты' : (sourceName || ch.name)}</span><div>${rawSnippet.slice(0, 180)}${rawSnippet.length > 180 ? '…' : ''}</div>`;
+        const senderName = view.isUser ? 'Ты' : (sourceName || ch.name);
+        const snippet = rawSnippet.slice(0, 180) + (rawSnippet.length > 180 ? '…' : '');
+        preview.append(textEl('span', 'svz-fwd-from', `От: ${senderName}`), textEl('div', '', snippet));
 
         const commentInp = el('input', 'svz-fwd-comment', {
             type: 'text',
@@ -1657,16 +1715,21 @@ export async function openHub(opts = {}) {
             const lbl = el('div', 'svz-setup-label');
             lbl.textContent = `Кому переслать (внутри истории ${ch.name}):`;
             targetsWrap.append(lbl);
-            for (const t of targets) {
+            for (const target of targets) {
                 const btn = el('button', 'svz-fwd-target', { type: 'button' });
-                const avHtml = t.avatarUrl
-                    ? `<img class="svz-cp-opt-av" src="${t.avatarUrl}" alt="">`
-                    : `<span class="svz-fwd-av-dot" style="background:${t.color || 'var(--svz-accent)'}">${t.name.slice(0, 1).toUpperCase()}</span>`;
-                btn.innerHTML = `${avHtml}<div class="svz-cp-opt-info"><strong>${t.name}</strong><span>${t.role}</span></div><span class="svz-fwd-send-ico">↪</span>`;
+                if (target.avatarUrl) {
+                    btn.append(el('img', 'svz-cp-opt-av', { src: target.avatarUrl, alt: '' }));
+                } else {
+                    const fallback = textEl('span', 'svz-fwd-av-dot', target.name.slice(0, 1).toUpperCase());
+                    fallback.style.backgroundColor = 'var(--svz-accent)';
+                    if (target.color) fallback.style.backgroundColor = target.color;
+                    btn.append(fallback);
+                }
+                btn.append(contactOptionInfo(target.name, target.role), textEl('span', 'svz-fwd-send-ico', '↪'));
                 btn.addEventListener('click', () => {
                     const comment = commentInp.value.trim();
                     backdrop.remove();
-                    onConfirm?.({ targetKind: t.kind, targetNpcId: t.npcId, targetName: t.name, comment });
+                    onConfirm?.({ targetKind: target.kind, targetNpcId: target.npcId, targetName: target.name, comment });
                 });
                 targetsWrap.append(btn);
             }

@@ -2,8 +2,10 @@ import { formatTime, dayLabel, dayKey } from '../core/time.js';
 import { EMOJI } from '../core/emoji.js';
 import { messageSeries } from '../core/series.js';
 import { colorScheme } from '../core/color.js';
+import { safeImageUrl } from '../core/image-path.js';
 import { sameMessageView } from '../core/message.js';
 import { decayMood } from '../core/mood.js';
+import { storedVoiceUrl } from '../core/voice.js';
 
 import { formatAudioDuration, playVoiceAudio, stopVoiceAudio } from './voice-player.js';
 import { formatThemePresence, themeMeta } from './themes.js';
@@ -11,6 +13,10 @@ import { deviceStatusBarMarkup, themeDecorMarkup } from './theme-decor.js';
 import { getSettings, onSettingsChanged } from '../st/ctx.js';
 
 const OWN = 'data-svz-own';
+function isLocalBlobUrl(url) {
+    return typeof url === 'string' && url.startsWith(`blob:${location.origin}/`);
+}
+
 function safeThemeId(explicit) {
     if (explicit) return explicit;
     try { return getSettings()?.uiTheme || 'telegram'; } catch { return 'telegram'; }
@@ -126,10 +132,11 @@ export function openScreen(opts) {
     const avWrap = el('div', 'svz-header-av-wrap');
     const avFallback = el('span', 'svz-header-av-fallback');
     avFallback.textContent = String(opts.name || '?').trim().slice(0, 1).toUpperCase();
-    if (opts.avatarColor) avFallback.style.background = opts.avatarColor;
+    if (opts.avatarColor) avFallback.style.backgroundColor = opts.avatarColor;
     const avatar = el('img', 'svz-avatar', { alt: '' });
-    if (opts.avatarUrl) {
-        avatar.src = opts.avatarUrl;
+    const avatarUrl = safeImageUrl(opts.avatarUrl, location.origin);
+    if (avatarUrl) {
+        avatar.src = avatarUrl;
         avatar.addEventListener('error', () => { avatar.hidden = true; });
     } else {
         avatar.hidden = true;
@@ -551,7 +558,8 @@ export function openScreen(opts) {
     }
 
     function voiceControls(view, bubble) {
-        const { state, url, unsaved } = view.voice;
+        const { state, url: inputUrl, unsaved } = view.voice;
+        const url = isLocalBlobUrl(inputUrl) ? inputUrl : storedVoiceUrl(inputUrl, location.origin);
         const frame = el('div', 'svz-voice-frame');
         const transcriptBtn = button('svz-voice-transcript-btn', 'Показать/скрыть расшифровку аудио', 'Аа');
         const hasTranscriptText = Boolean(String(view.text || '').trim()) && String(view.text || '').trim() !== 'Голосовое сообщение';
@@ -718,7 +726,9 @@ export function openScreen(opts) {
         element.dataset.svzId = id;
 
         const bubble = el('div', 'svz-bubble');
-        const images = [...(view.images ?? [])];
+        const images = (view.images ?? [])
+            .map(url => isLocalBlobUrl(url) ? url : safeImageUrl(url, location.origin))
+            .filter(Boolean);
         if (view.previewFile) {
             const url = URL.createObjectURL(view.previewFile);
             blobUrls.push(url);

@@ -106,7 +106,12 @@ function bindProfileSelect(select) {
     function refresh() {
         const selected = getSettings().profileId;
         const profiles = getReplyProfiles();
-        const options = profiles.map(profile => new Option(profile.name, profile.id));
+        const options = profiles.map(profile => {
+            const option = document.createElement('option');
+            option.textContent = profile.name;
+            option.value = profile.id;
+            return option;
+        });
         if (selected && !profiles.some(profile => profile.id === selected)) {
             const missing = new Option(CURRENT_CONNECTION, selected);
             missing.hidden = true;

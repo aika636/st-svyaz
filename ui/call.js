@@ -1,6 +1,7 @@
 // Полноэкранный оверлей голосового звонка с анимациями вызова, речи бота/пользователя и живой расшифровкой.
 import { getSettings } from '../st/ctx.js';
 import { formatTime } from '../core/time.js';
+import { safeImageUrl } from '../core/image-path.js';
 import { effectiveColorMode, themeMeta } from './themes.js';
 import { playUiSound, startRingtone, startRingback } from './sounds.js';
 
@@ -93,12 +94,13 @@ export function openCallOverlay(opts = {}) {
     rings.append(el('span'), el('span'), el('span'));
 
     const avCircle = el('div', 'svz-call-avatar');
-    if (opts.avatarUrl) {
-        const img = el('img', '', { src: opts.avatarUrl, alt: name });
+    const avatarUrl = safeImageUrl(opts.avatarUrl, location.origin);
+    if (avatarUrl) {
+        const img = el('img', '', { src: avatarUrl, alt: name });
         avCircle.append(img);
     } else {
         avCircle.textContent = name.slice(0, 2).toUpperCase();
-        if (opts.avatarColor) avCircle.style.background = opts.avatarColor;
+        if (opts.avatarColor) avCircle.style.backgroundColor = opts.avatarColor;
     }
     avStage.append(rings, avCircle);
 

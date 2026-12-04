@@ -39,7 +39,12 @@ export const warn = (...a) => console.warn('[Svyaz]', ...a);
 export const fail = (...a) => console.error('[Svyaz]', ...a);
 
 export function toast(kind, msg) {
-    try { toastr[kind](msg, 'Связь'); } catch { warn(kind, msg); }
+    try {
+        const message = globalThis.document?.createTextNode('');
+        if (message) message.textContent = msg;
+        // Toastr принимает текстовый узел через jQuery.append().
+        toastr[kind](message ?? msg, 'Связь', { escapeHtml: !message });
+    } catch { warn(kind, msg); }
 }
 
 // Настройки: мерж и починка при каждом чтении; в хранилище пишем только если что-то изменилось.

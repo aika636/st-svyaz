@@ -141,6 +141,12 @@ export function voiceFileUrl(value, id, origin, ext = 'mp3') {
     }
 }
 
+export function storedVoiceUrl(value, origin) {
+    if (typeof value !== 'string' || value.trim() !== value || !origin) return;
+    const path = value.startsWith(origin + '/') ? value.slice(origin.length) : value;
+    if (/^\/user\/files\/svyaz-[a-z\d_-]+\.(?:mp3|webm|ogg|wav)$/i.test(path)) return origin + path;
+}
+
 export function voiceOf(message, origin) {
     const extra = message?.extra;
     const voice = extra?.svyazVoice;
