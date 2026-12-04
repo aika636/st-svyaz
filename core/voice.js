@@ -1,6 +1,10 @@
 import { dayKey } from './time.js';
+import { hasFileAttachments } from './character-photo.js';
 
 export const VOICE_SPEED = Object.freeze({ min: 0.25, max: 4 });
+export const SPEECH_PCM_SAMPLE_RATE = 24_000;
+const WAV_HEADER_BYTES = 44;
+const PCM_SAMPLE_BYTES = 2;
 const MAX_INPUT_CHARS = 500;
 const MAX_EMOTION_CHARS = 48;
 const FISH = /^fish-audio\//i;
@@ -28,7 +32,6 @@ const PCM_ONLY_MODELS = new Set([
     'heygen/heygen-voice-1-turbo',
 ]);
 export const VOICE_ATTEMPT_MS = 3 * 60_000;
-export const VOICE_FORMAT_ERROR = 'Модель не поддерживает MP3';
 const VOICE_STATES = ['pending', 'done', 'failed'];
 
 const trimmed = value => typeof value === 'string' ? value.trim() : '';
@@ -110,10 +113,9 @@ export function voiceEmotion(value) {
 }
 
 export function voiceRequest(model, text, emo, profile) {
-    if (!supportsVoiceMp3(model)) return;
     const input = cleanVoiceText(text);
     if (!input) return;
-    const request = { model, input, voice: profile.voice, response_format: 'mp3' };
+    const request = { model, input, voice: profile.voice, response_format: supportsVoiceMp3(model) ? 'mp3' : 'pcm' };
     const emotion = voiceEmotion(emo);
     if (emotion && FISH.test(model)) request.input = limitVoiceText(`(${emotion}) ${input}`);
     else if (emotion && ELEVEN_TAGS.test(model)) request.input = limitVoiceText(`[${emotion}] ${input}`);
@@ -127,15 +129,60 @@ export function voiceRequest(model, text, emo, profile) {
     return request;
 }
 
-export function voiceFileName(id) {
-    if (typeof id === 'string' && /^[a-z\d_-]+$/i.test(id)) return `svyaz-${id}.mp3`;
+export function pcmToWav(bytes, sampleRate = SPEECH_PCM_SAMPLE_RATE) {
+    const dataBytes = bytes.length - bytes.length % PCM_SAMPLE_BYTES;
+    const wav = new Uint8Array(WAV_HEADER_BYTES + dataBytes);
+    const header = new DataView(wav.buffer);
+    header.setUint32(0, 0x52494646); // RIFF
+    header.setUint32(4, wav.length - 8, true);
+    header.setUint32(8, 0x57415645); // WAVE
+    header.setUint32(12, 0x666d7420); // fmt
+    header.setUint32(16, 16, true);
+    header.setUint16(20, 1, true); // PCM
+    header.setUint16(22, 1, true); // моно
+    header.setUint32(24, sampleRate, true);
+    header.setUint32(28, sampleRate * PCM_SAMPLE_BYTES, true);
+    header.setUint16(32, PCM_SAMPLE_BYTES, true);
+    header.setUint16(34, PCM_SAMPLE_BYTES * 8, true);
+    header.setUint32(36, 0x64617461); // data
+    header.setUint32(40, dataBytes, true);
+    wav.set(bytes.subarray(0, dataBytes), WAV_HEADER_BYTES);
+    return wav;
 }
 
-export function voiceFileUrl(value, id, origin) {
-    const name = voiceFileName(id);
-    if (!name || !origin) return;
-    const path = `/user/files/${name}`;
-    if (value === path || value === origin + path) return origin + path;
+export function voiceFileName(id, extension = 'mp3', textHash) {
+    if (typeof id !== 'string' || !id || /[^a-z\d_-]/i.test(id) || !['mp3', 'wav'].includes(extension)) return;
+    if (textHash === undefined) return `svyaz-${id}.${extension}`;
+    if (typeof textHash === 'string' && textHash.length === 16 && !/[^a-f\d]/.test(textHash)) {
+        return `svyaz-${id}-speak-${textHash}.${extension}`;
+    }
+}
+
+export function voiceFileUrl(value, id, origin, textHash) {
+    if (!origin) return;
+    for (const extension of ['mp3', 'wav']) {
+        const name = voiceFileName(id, extension, textHash);
+        if (!name) return;
+        const path = `/user/files/${name}`;
+        if (value === path || value === origin + path) return origin + path;
+    }
+}
+
+export function isSpeakableText(message) {
+    const extra = message?.extra;
+    if (!message || message.is_user || message.is_system || typeof message.mes !== 'string'
+        || extra?.image || hasFileAttachments(message)) return false;
+    const media = extra?.media;
+    return (media == null || (Array.isArray(media) && !media.length)) && !voiceOf(message) && Boolean(cleanVoiceText(message.mes));
+}
+
+export function speakTextHash(text) {
+    // FNV-1a по UTF-16 даёт одинаковый ключ кэша на HTTP и HTTPS.
+    let hash = 0xcbf29ce484222325n;
+    for (let index = 0; index < text.length; index += 1) {
+        hash = BigInt.asUintN(64, (hash ^ BigInt(text.charCodeAt(index))) * 0x100000001b3n);
+    }
+    return hash.toString(16).padStart(16, '0');
 }
 
 export function voiceOf(message, origin) {

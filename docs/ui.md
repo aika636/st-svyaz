@@ -46,21 +46,22 @@ div.svz-screen [role=dialog] [data-svz-scheme=dark|light]
 │  │  ├─ div.svz-empty [hidden при наличии сообщений]
 │  │  ├─ div.svz-day
 │  │  ├─ div.svz-msg [data-svz-id] (классы состояния ниже)
-│  │     └─ div.svz-bubble
-│  │        ├─ button.svz-photo-thumb → img.svz-img (0…n у обычного сообщения)
-│  │        ├─ div.svz-photo-frame (у фото персонажа)
-│  │        │  ├─ button.svz-photo-thumb → img.svz-img (готово)
-│  │        │  └─ span.svz-photo-status [role=status] и button.svz-retry-photo (при ошибке)
-│  │        ├─ div.svz-voice-frame (у голосового персонажа)
-│  │        │  ├─ button.svz-voice-play → span.svz-icon (если доступен звук)
-│  │        │  ├─ button.svz-voice-details [aria-expanded] → span.svz-voice-wave, span.svz-voice-duration или span.svz-voice-status
-│  │        │  └─ button.svz-retry-voice (при ошибке)
-│  │        ├─ div.svz-voice-transcript [hidden при свёрнутой расшифровке]
-│  │        ├─ div.svz-text (если есть текст)
-│  │        ├─ div.svz-file-name (для каждого документа, добавленного через ST)
-│  │        └─ span.svz-time
-│  │           ├─ button.svz-retry-send [hidden] (показана у исходящего с ошибкой)
-│  │           └─ span.svz-read [hidden] (только у исходящих)
+│  │     ├─ div.svz-bubble
+│  │     │  ├─ button.svz-photo-thumb → img.svz-img (0…n у обычного сообщения)
+│  │     │  ├─ div.svz-photo-frame (у фото персонажа)
+│  │     │  │  ├─ button.svz-photo-thumb → img.svz-img (готово)
+│  │     │  │  └─ span.svz-photo-status [role=status] и button.svz-retry-photo (при ошибке)
+│  │     │  ├─ div.svz-voice-frame (у голосового персонажа)
+│  │     │  │  ├─ button.svz-voice-play → span.svz-icon (если доступен звук)
+│  │     │  │  ├─ button.svz-voice-details [aria-expanded] → span.svz-voice-wave, span.svz-voice-duration или span.svz-voice-status
+│  │     │  │  └─ button.svz-retry-voice (при ошибке)
+│  │     │  ├─ div.svz-voice-transcript [hidden при свёрнутой расшифровке]
+│  │     │  ├─ div.svz-text (если есть текст)
+│  │     │  ├─ div.svz-file-name (для каждого документа, добавленного через ST)
+│  │     │  └─ span.svz-time
+│  │     │     ├─ button.svz-retry-send [hidden] (показана у исходящего с ошибкой)
+│  │     │     └─ span.svz-read [hidden] (только у исходящих)
+│  │     └─ button.svz-speak → span.svz-icon (у входящего текста с настроенным голосом)
 │  │  └─ div.svz-retry (служебная строка после исходящего)
 │  │     ├─ span.svz-retry-text [role=status]
 │  │     └─ button.svz-retry-button
@@ -101,8 +102,9 @@ div.svz-screen [role=dialog] [data-svz-scheme=dark|light]
 | `.svz-msg--has-voice`, `.svz-voice--pending`, `.svz-voice--done`, `.svz-voice--failed` | Голосовой пузырь и состояния синтеза. Заглушка и готовый пузырь одной ширины и высоты, пока расшифровка скрыта. |
 | `.svz-voice-frame`, `.svz-voice-status`, `.svz-retry-voice` | Панель управления, ожидание или ошибка и кнопка ручного повтора. При несохранённом локальном звуке под проигрывателем есть строка состояния и кнопка, которая повторяет сохранение. |
 | `.svz-voice-play`, `.svz-voice-play--playing` | Кнопка проигрывания с масками ▶ и ⏸. Зона касания от 44×44 px. |
+| `.svz-speak`, `.svz-speak--playing`, `.svz-speak--ready` | Кнопка «Озвучить» справа от входящего текстового пузыря, зона касания от 44×44 px. Видна без наведения при настроенном голосе. Копии с тем же ID и текстом могут проигрывать общий сохранённый звук. Во время синтеза кнопка отключена и показывает индикатор с `aria-busy="true"`. Во время проигрывания показывает паузу с подписью «Приостановить озвучку». Если браузер ждёт явного касания для запуска звука, кнопка показывает «Воспроизвести озвучку». Скрытие кнопки останавливает озвучку и отменяет ожидающий запуск проигрывания. При сбое кнопка возвращается к динамику, причина показана в тосте ST. |
 | `.svz-voice-details`, `.svz-voice-wave`, `.svz-voice-duration`, `.svz-voice-transcript` | Кнопка расшифровки, декоративная волна, длительность и скрываемый текст. Волна не принимает ввод. |
-| `.svz-voice-settings` | Блок настроек голоса в панели ST. У флажка, полей и кнопок минимальная высота 44 px. При пустом адресе или отсутствии выбранной модели «Проверить голос» отключена и рядом видна подсказка «Укажите адрес API и модель». Невалидный непустой адрес остаётся в поле до исправления, под полем видна ошибка, проба отключена. При сохранённом ключе доступны пометка и кнопка удаления. Под моделью без MP3 показана причина недоступности пробы. |
+| `.svz-voice-settings` | Блок настроек голоса в панели ST. У флажка, полей и кнопок минимальная высота 44 px. При пустом адресе или отсутствии выбранной модели «Проверить голос» отключена и рядом видна подсказка «Укажите адрес API и модель». Невалидный непустой адрес остаётся в поле до исправления, под полем видна ошибка, проба отключена. При сохранённом ключе доступны пометка и кнопка удаления. Для модели PCM подсказка сообщает о WAV, проба доступна. |
 | `.svz-file-name` | Имя документа из ST в обычном пузыре. |
 | `.svz-settings .checkbox_label` | Каждый флажок в настройках переключается касанием по всей ширине строки. Минимальная высота 44 px, флажок и подпись выровнены по вертикали. |
 | `.svz-reset-memory` | Кнопка сброса памяти в панели настроек. |
@@ -151,6 +153,7 @@ div.svz-screen [role=dialog] [data-svz-scheme=dark|light]
 | `--svz-icon-source` | Служебная привязка SVG-маски к конкретной кнопке. |
 | `--svz-voice-width`, `--svz-voice-wave-color`, `--svz-voice-play-bg` | Ширина голосового пузыря, цвет волны и фон кнопки проигрывания. |
 | `--svz-icon-play`, `--svz-icon-pause` | Маски проигрывания и паузы голосового. |
+| `--svz-icon-speak`, `--svz-speak-color` | Маска динамика и цвет кнопки «Озвучить». Значения в `style.css` используют `assets/icons/speak.svg` и `var(--svz-text-dim)`. Цвет проигрывания задаёт `--svz-accent`. |
 | `--svz-tap` | Служебный минимум зоны касания (44 px). |
 | `--svz-vh`, `--svz-vtop` | Служебные высота и сдвиг видимой области при открытой клавиатуре. |
 

@@ -3,19 +3,20 @@ import { buildPrompt, recentHistory } from './core/prompt.js';
 import { lastUnreadOutgoing, readUpTo } from './core/read.js';
 import { parseReplyParts, replySchedule } from './core/reply.js';
 import { photoAttemptActive, PHOTO_ATTEMPT_MS } from './core/character-photo.js';
-import { voiceAttemptActive, VOICE_ATTEMPT_MS } from './core/voice.js';
+import { voiceAttemptActive, voiceConfig, VOICE_ATTEMPT_MS } from './core/voice.js';
 import { validAvatar } from './core/settings.js';
 import { hasBrowserActivity, withBrowserActivity, withOutgoingActivity, withReplyLock } from './st/browser-lock.js';
 import { accountKey } from './st/account.js';
 import { newMessageId, openConversation, uploadImage } from './st/chatstore.js';
 import { SVYAZ_CHAT_WARNING } from './st/chat-guard.js';
-import { activeSvyazChat, isOpenInTavern, getCtx, getSettings, toast, fail, log } from './st/ctx.js';
+import { activeSvyazChat, isOpenInTavern, getCtx, getSettings, toast, fail, log, voiceSettingsCurrent } from './st/ctx.js';
 import { generateReply, ReplyError } from './st/generate.js';
 import { scheduleMemory } from './st/memory.js';
 import { replyMood, updateMoodForReply, reconcileConversation } from './st/mood.js';
 import { preparePhotos } from './st/photos.js';
 import { completePhoto, currentPhotoPromptStyle, isPhotoRunning, photoLimitFor, reservePhoto } from './st/character-photos.js';
-import { completeVoice, isVoiceRunningHere, localVoiceRecovery, localVoiceUrl, voiceAvailable, withVoiceJob } from './st/voice.js';
+import { completeVoice, isVoiceRunningHere, localVoiceRecovery, localVoiceUrl, speakMessage, voiceAvailable,
+    VoiceError, withVoiceJob } from './st/voice.js';
 import { finishReply, isPlayingReply, playReply } from './ui/reply-playback.js';
 import { openScreen, getOpenScreen } from './ui/screen.js';
 
@@ -288,6 +289,30 @@ function retryVoice(conv, id) {
         mediaChannel()?.postMessage(conv.avatar);
         await completeVoice(retained, pending, recovery);
     });
+}
+
+function speakConfigured(settings, avatar) {
+    return voiceSettingsCurrent(settings) && Boolean(voiceConfig(settings, avatar));
+}
+
+export function refreshVisibleSpeak(settings) {
+    const showing = visibleConversation;
+    if (showing?.screen) showing.screen.setSpeakAvailable(speakConfigured(settings, showing.avatar));
+}
+
+async function speak(conv, view) {
+    const retained = conv.retain();
+    try {
+        return await speakMessage(retained, view);
+    } finally {
+        try {
+            showMediaUpdate(retained);
+        } catch {
+            log('не удалось обновить ленту после озвучивания');
+        } finally {
+            retained.release();
+        }
+    }
 }
 
 async function requestBubbles(conv, character, history, { replyTo, snapshot, signal, proactive, now, maxBubbles,
@@ -724,6 +749,11 @@ async function openForCharacter(ch, characterId) {
             onRetryOutgoing: retryOutgoing,
             onRetryPhoto: id => retryPhoto(conv, id),
             onRetryVoice: id => retryVoice(conv, id),
+            speakAvailable: speakConfigured(getSettings(), conv.avatar),
+            onSpeak: view => speak(conv, view),
+            onSpeakError(error, message = 'Не удалось сохранить озвучку.') {
+                toast('error', error instanceof VoiceError ? error.message : message);
+            },
             async onReconcile() {
                 if (!getSettings().enabled || !getSettings().moodStrength) return;
                 try {

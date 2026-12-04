@@ -1,5 +1,6 @@
 import { getCtx, getEventTypes, getSettings, onSettingsChanged, syncSettingsBetweenTabs, log, warn, fail } from './st/ctx.js';
-import { cancelPendingReplies, openForCurrentCharacter, reconcileCurrentCharacter, refreshVisibleMood, resetCurrentMemory } from './app.js';
+import { cancelPendingReplies, openForCurrentCharacter, reconcileCurrentCharacter, refreshVisibleMood, refreshVisibleSpeak,
+    resetCurrentMemory } from './app.js';
 import { mountSettingsPanel } from './ui/settings-panel.js';
 import { protectActiveChat, stopWatchingActiveChat } from './st/chat-guard.js';
 import { pokeCurrentCharacter, startProactive } from './st/proactive.js';
@@ -82,6 +83,7 @@ async function init() {
         onSettingsChanged(settings => {
             if (!settings.enabled) cancelPendingReplies();
             refreshVisibleMood();
+            refreshVisibleSpeak(settings);
         });
         syncSettingsBetweenTabs();
         watchMoodActivity();

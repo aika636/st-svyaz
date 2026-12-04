@@ -1,4 +1,4 @@
-import { voiceOf } from './voice.js';
+import { isSpeakableText, voiceOf } from './voice.js';
 import { parseSendDate } from './time.js';
 import { generatedPhotoUrl, userImageUrl } from './image-path.js';
 import { hasFileAttachments, isEmptyPhotoMessage, photoOf } from './character-photo.js';
@@ -70,13 +70,15 @@ export function toView(m, id, origin) {
     const photo = displayedPhoto(m, origin);
     const voice = voiceOf(m, origin);
     const fileNames = fileNamesOf(m);
+    const storedId = messageId(m);
     return {
-        id: messageId(m) ?? id,
+        id: storedId ?? id,
         isUser: !!m.is_user,
         name: typeof m.name === 'string' ? m.name : '',
         text: typeof m.mes === 'string' ? m.mes : '',
         images: imagesOf(m, origin),
         ts: parseSendDate(m.send_date),
+        ...(isSpeakableText(m) && { canSpeak: true, speakId: storedId, speakPosition: id, speakSendDate: m.send_date }),
         ...((typeof replyTo === 'string' || Number.isInteger(replyTo)) && { replyTo }),
         ...(typeof caption === 'string' && caption.trim() && { caption: caption.trim() }),
         ...(photo && { photo: { prompt: photo.prompt, state: photo.state,
@@ -105,7 +107,7 @@ export function toViews(msgs, origin) {
 
 export function sameMessageView(view, other) {
     return !!other && other.id === view.id && other.isUser === view.isUser && other.name === view.name
-        && other.text === view.text && other.ts === view.ts && other.replyTo === view.replyTo
+        && other.text === view.text && other.ts === view.ts && other.replyTo === view.replyTo && other.canSpeak === view.canSpeak
         && JSON.stringify(other.images) === JSON.stringify(view.images)
         && JSON.stringify(other.fileNames) === JSON.stringify(view.fileNames)
         && other.voice?.state === view.voice?.state && other.voice?.url === view.voice?.url
