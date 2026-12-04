@@ -1266,7 +1266,7 @@ async function openForCharacter(ch, characterId) {
         conv = await openConversation(ch);
     } catch (e) {
         fail('не удалось открыть переписку', e);
-        return toast('error', 'Не удалось открыть переписку, подробности в консоли.');
+        return toast('error', 'Не удалось загрузить переписку. Попробуйте открыть её снова.');
     } finally {
         opening = false;
     }

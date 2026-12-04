@@ -73,7 +73,8 @@ async function post(url, body, onUncertain) {
 
 async function listFiles(avatar) {
     const chats = await post('/api/characters/chats', { avatar_url: avatar, simple: true });
-    return Array.isArray(chats) ? chats.map(chat => chat?.file_id).filter(isSvyazFileName).sort() : [];
+    if (!Array.isArray(chats)) throw new Error('Не удалось получить список переписок SillyTavern.');
+    return chats.map(chat => chat?.file_id).filter(isSvyazFileName).sort();
 }
 
 const readFile = async (avatar, file) => splitChat(await post('/api/chats/get', { avatar_url: avatar, file_name: file }));

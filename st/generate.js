@@ -48,7 +48,7 @@ async function requestProfile(profileId, buildRequest, maxTokens, { signal, befo
     const profile = getReplyProfile(ctx, profileId, service);
     let { messages, photoPrompt } = buildRequest();
     if (photoPrompt?.allowsImages(ctx, profile)) messages = photoPrompt.messages;
-    onRequestStart?.();
+    if (onRequestStart?.() === false) return CANCELLED;
     const effectiveMaxTokens = Math.max(Number(maxTokens) || 0, 1800);
     const response = await service.sendRequest(profileId, messages, effectiveMaxTokens, {
         includePreset: false, ...(signal && { signal }),
@@ -164,7 +164,7 @@ async function sendRaw(buildRequest, maxTokens, { charName, userName, conversati
         api, prepared, charName, userName, photoPrompt, minTokens: effectiveMaxTokens, lowReasoning,
     });
     try {
-        onRequestStart?.();
+        if (onRequestStart?.() === false) return CANCELLED;
         const data = await ctx.generateRawData({ prompt, api, responseLength: effectiveMaxTokens, instructOverride: true });
         return data == null ? '' : ctx.extractMessageFromData(data, api);
     } finally {

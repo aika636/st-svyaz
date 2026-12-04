@@ -254,45 +254,65 @@ export async function sendNpcMessage(character, npcId, text, { forward = null, v
 }
 
 async function callAutomaticStoryModel(prompt, character, userName, conv, { reason, maxTokens, retry, settings }) {
-    const limit = settings.proactivePerDay;
-    const history = conv.proactiveState({ allowEmpty: true });
-    if (history.unsaved || !allowed(history, Date.now(), limit)) return null;
-    const settingsKey = proactiveSettingsKey(settings);
-    let attempt;
-    let requestStarted = false;
+    let history = conv.proactiveState({ allowEmpty: true });
+    const token = history.token;
+    while (true) {
+        const limit = settings.proactivePerDay;
+        if (!settings.enabled || history.unsaved || history.token !== token || !allowed(history, Date.now(), limit)) return null;
+        const settingsKey = proactiveSettingsKey(settings);
+        let attempt;
+        let requestStarted = false;
+        let dayChanged = false;
+        let refunded = false;
+
+        function sameDay() {
+            dayChanged = dayKey(Date.now()) !== attempt.day;
+            return !dayChanged;
+        }
+
+        async function beforeRequest() {
+            if (settingsKey !== proactiveSettingsKey(getSettings())) return false;
+            let authorizedHistory;
+            attempt = await conv.reserveProactive(history, state => {
+                const now = Date.now();
+                if (!allowed(state, now, limit)) return;
+                authorizedHistory = state;
+                return { now, day: dayKey(now), limit, storyEvent: true };
+            }, { allowEmpty: true });
+            if (!attempt) return false;
+            const [refreshed, opened] = await Promise.all([
+                conv.refresh(), fileIsOpenInTavern(conv), refreshProactiveSettings(),
+            ]);
+            if (!refreshed || opened) return false;
+            const fresh = conv.proactiveState({ allowEmpty: true });
+            return !fresh.unsaved && fresh.token === token && fresh.ledger.attempt?.id === attempt.id
+                && sameDay() && settingsKey === proactiveSettingsKey(getSettings())
+                && allowed(authorizedHistory, Date.now(), limit);
+        }
+
+        try {
+            const raw = await callStoryModel(prompt, character, userName, maxTokens, {
+                beforeRequest,
+                onRequestStart() {
+                    if (!sameDay()) return false;
+                    requestStarted = true;
+                },
+            });
+            if (!dayChanged) return raw;
+        } finally {
+            if (attempt && !requestStarted) {
+                refunded = await conv.releaseProactive(attempt.id).catch(() => warn('не удалось отменить резерв сюжетного запроса'));
+            }
+        }
+        if (!refunded) return null;
+        history = conv.proactiveState({ allowEmpty: true });
+        settings = await refreshProactiveSettings();
+    }
 
     function allowed(history, now, limit) {
         return canStartStoryEvent(getStory(character.avatar, character.name), {
             reason, now, hidden: globalThis.document?.hidden, history, limit, retry,
         });
-    }
-
-    async function beforeRequest() {
-        if (settingsKey !== proactiveSettingsKey(getSettings())) return false;
-        let authorizedHistory;
-        attempt = await conv.reserveProactive(history, state => {
-            const now = Date.now();
-            if (!allowed(state, now, limit)) return;
-            authorizedHistory = state;
-            return { now, day: dayKey(now), limit, storyEvent: true };
-        }, { allowEmpty: true });
-        if (!attempt) return false;
-        const [refreshed, opened] = await Promise.all([conv.refresh(), fileIsOpenInTavern(conv)]);
-        if (!refreshed || opened) return false;
-        const fresh = conv.proactiveState({ allowEmpty: true });
-        return !fresh.unsaved && fresh.token === history.token && fresh.ledger.attempt?.id === attempt.id
-            && settingsKey === proactiveSettingsKey(getSettings()) && allowed(authorizedHistory, Date.now(), limit);
-    }
-
-    try {
-        return await callStoryModel(prompt, character, userName, maxTokens, {
-            beforeRequest,
-            onRequestStart() { requestStarted = true; },
-        });
-    } finally {
-        if (attempt && !requestStarted) {
-            await conv.releaseProactive(attempt.id).catch(() => warn('не удалось отменить резерв сюжетного запроса'));
-        }
     }
 }
 
@@ -304,8 +324,8 @@ export async function triggerStoryNpcEvent(character, { reason = 'mid_chat', act
     if (isStoryBusy(avatar) || !allowed(initialStory)) return null;
 
     try {
-        if (manual) return await runEvent();
         return await withReplyLock(avatar, async () => {
+            if (manual) return runEvent();
             const conv = await openConversation(character);
             try {
                 return await runEvent(conv);
@@ -373,10 +393,12 @@ export async function triggerStoryNpcEvent(character, { reason = 'mid_chat', act
         finalStory = saveStory(finalStory);
         return { ...result, story: finalStory, packet };
 
-        function request(messages, maxTokens, retry = false) {
-            return conv
-                ? callAutomaticStoryModel(messages, character, digest.userName, conv, { reason, maxTokens, retry, settings })
-                : callStoryModel(messages, character, digest.userName, maxTokens);
+        async function request(messages, maxTokens, retry = false) {
+            if (!conv) return callStoryModel(messages, character, digest.userName, maxTokens);
+            const current = retry ? await refreshProactiveSettings() : settings;
+            return callAutomaticStoryModel(messages, character, digest.userName, conv, {
+                reason, maxTokens, retry, settings: current,
+            });
         }
     }
 }
