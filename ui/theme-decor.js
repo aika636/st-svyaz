@@ -104,8 +104,10 @@ export function deviceStatusBarMarkup(themeId) {
             ${signalSvg(sb.signalBars ?? 4)}
             ${sb.netLabel ? `<span class="svz-dev-net">${sb.netLabel}</span>` : ''}
             ${sb.wifi ? wifiSvg() : ''}
-            <span class="svz-dev-bat-pct ${sb.lowBattery ? 'is-low' : ''}">${sb.battery ?? 85}%</span>
-            ${batterySvg(sb.battery ?? 85, sb.lowBattery)}
+            <span class="svz-dev-bat-wrap">
+                <span class="svz-dev-bat-pct ${sb.lowBattery ? 'is-low' : ''}">${sb.battery ?? 85}%</span>
+                ${batterySvg(sb.battery ?? 85, sb.lowBattery)}
+            </span>
         </div>
     </div>`;
 }

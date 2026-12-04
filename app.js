@@ -21,9 +21,12 @@ import { openHub, getOpenHub } from './ui/hub.js';
 import { touchRecentDialog, markDialogRead, removeRecentDialog } from './ui/recents.js';
 import { playUiSound } from './ui/sounds.js';
 import { showStoryNotification } from './ui/notify-banner.js';
+import { openCallOverlay } from './ui/call.js';
+import { decideCallPickup, speakCallLine, requestCallTurn } from './st/call-engine.js';
 import {
     getStory, updateStory, sendNpcMessage, triggerStoryNpcEvent,
     deleteStoryNpcMessage, clearStoryNpcMessages, removeStoryNpc,
+    appendNpcCallLog, applyCallOutcomeToStory,
 } from './st/story-engine.js';
 import { recordInteraction, relationshipPromptHint } from './st/relationships.js';
 
@@ -614,32 +617,298 @@ export async function reconcileCurrentCharacter() {
     }
 }
 
+const sleepMs = ms => new Promise(resolve => setTimeout(resolve, ms));
+let activeCallOverlay = null;
+
+function npcBannerAndLock(npc, ch) {
+    if (!npc) return { banner: null, lockedReason: '' };
+    if (npc.state === 'dead') {
+        return {
+            banner: {
+                tone: 'danger',
+                text: npc.stateReason || `${npc.name}: абонент недоступен (нет сигнала)`,
+            },
+            lockedReason: `Связь с ${npc.name} навсегда оборвалась.`,
+        };
+    }
+    if (npc.state === 'blocked') {
+        return {
+            banner: {
+                tone: 'danger',
+                text: npc.stateReason || `${npc.name} заблокировал(а) ваш контакт.`,
+            },
+            lockedReason: `Вы в чёрном списке у ${npc.name}. Перешлите улику другим контактам или откройте Сюжет.`,
+        };
+    }
+    if (npc.state === 'restricted') {
+        return {
+            banner: {
+                tone: 'warn',
+                text: npc.stateReason || `${npc.name} насторожен(а) и может не брать трубку.`,
+                actionLabel: '📞 Позвонить',
+                onAction: () => startPhoneCall({ ch, npc, direction: 'outgoing' }),
+            },
+            lockedReason: '',
+        };
+    }
+    if (npc.lastIgnored) {
+        return {
+            banner: {
+                tone: 'info',
+                text: `👁 ${npc.ignoredReason || `${npc.name} прочитал(а) сообщение и молчит`}`,
+                actionLabel: '📞 Позвонить',
+                onAction: () => startPhoneCall({ ch, npc, direction: 'outgoing' }),
+            },
+            lockedReason: '',
+        };
+    }
+    return { banner: null, lockedReason: '' };
+}
+
+async function deliverNpcBurst(scr, added, { typingDelay = 520 } = {}) {
+    if (!added?.length || !scr?.isOpen()) return;
+    const s = getSettings();
+    for (let i = 0; i < added.length; i += 1) {
+        if (!scr.isOpen()) return;
+        if (i > 0) {
+            scr.setTyping(true);
+            await sleepMs(Math.min(820, Math.max(380, typingDelay)));
+            if (!scr.isOpen()) return;
+            scr.setTyping(false);
+        }
+        scr.addMessage(added[i]);
+        playUiSound(s.uiTheme, 'incoming', s.uiSounds);
+    }
+}
+
+async function startPhoneCall({ ch, npc = null, direction = 'outgoing', openingLine = '', attempt = 1 } = {}) {
+    if (!ch?.avatar) return;
+    if (activeCallOverlay?.isOpen()) return;
+
+    const hub = getOpenHub();
+    const container = hub?.isOpen() ? hub.el : document.body;
+    const settings = getSettings();
+    const name = npc ? npc.name : ch.name;
+    const role = npc ? npc.role : '';
+    const avatarUrl = npc ? '' : avatarThumbnail(ch.avatar);
+    const avatarColor = npc?.color || '';
+    const callHistory = [];
+    let currentSpeech = null;
+    let endedHandled = false;
+
+    const storySnap = getStory(ch.avatar, ch.name);
+    const mainViewsSnap = visibleConversation?.avatar === ch.avatar
+        ? visibleConversation.conversation.views()
+        : [];
+
+    async function speakPacket(overlay, packet) {
+        if (!overlay.isOpen() || !packet?.reply) return;
+        callHistory.push({ from: 'bot', text: packet.reply });
+        overlay.addLine('bot', packet.reply, 'tts');
+        const updatedStory = applyCallOutcomeToStory(ch.avatar, npc?.id || null, packet, ch.name);
+
+        currentSpeech?.stop?.();
+        overlay.setSpeaker('bot');
+        overlay.setStatus(`Говорит ${name}…`);
+        const sp = await speakCallLine({
+            avatar: ch.avatar,
+            text: packet.reply,
+            emo: packet.emotion,
+            soundEnabled: overlay.isSoundOn(),
+        });
+        currentSpeech = sp;
+        if (overlay.isOpen()) overlay.setVoiceBadge(sp.mode);
+        await sp.done;
+        if (!overlay.isOpen()) return;
+        overlay.setSpeaker('none');
+        overlay.setStatus('На связи');
+
+        if (packet.choices?.length) overlay.setChoices(packet.choices);
+        const curStory = updatedStory || getStory(ch.avatar, ch.name);
+        if (curStory?.playerDead) {
+            playUiSound(getSettings().uiTheme, 'death', getSettings().uiSounds);
+            await sleepMs(900);
+            overlay.close(true);
+            return;
+        }
+        if (packet.endCall) {
+            await sleepMs(700);
+            if (overlay.isOpen()) overlay.showEnded(`${name} завершил(а) звонок`);
+        }
+    }
+
+    const overlay = openCallOverlay({
+        container,
+        themeId: settings.uiTheme,
+        colorMode: settings.uiColorMode,
+        soundEnabled: settings.uiSounds,
+        name,
+        role,
+        avatarUrl,
+        avatarColor,
+        direction,
+        onRedial: () => void startPhoneCall({ ch, npc, direction: 'outgoing', attempt: attempt + 1 }),
+        onAccept: async ov => {
+            try {
+                if (openingLine) {
+                    await speakPacket(ov, {
+                        reply: openingLine,
+                        emotion: 'nervous',
+                        choices: ['Алло, слушаю!', 'Что случилось?', 'Откуда ты звонишь?'],
+                    });
+                    return;
+                }
+                ov.setBusy(true, `${name} на линии…`);
+                const packet = await requestCallTurn({
+                    character: ch,
+                    npc,
+                    story: storySnap,
+                    mainViews: mainViewsSnap,
+                    callHistory,
+                    isOpening: true,
+                    wasIgnoringSms: Boolean(npc?.lastIgnored),
+                });
+                ov.setBusy(false, 'На связи');
+                await speakPacket(ov, packet);
+            } catch (e) {
+                ov.setBusy(false, e?.message || 'Плохая связь…');
+            }
+        },
+        onUserSpeak: async (userText, via, ov) => {
+            currentSpeech?.stop?.();
+            callHistory.push({ from: 'user', text: userText });
+            ov.addLine('user', userText, via === 'mic' ? 'mic' : 'text');
+            ov.setBusy(true, `${name} слушает…`);
+            try {
+                const packet = await requestCallTurn({
+                    character: ch,
+                    npc,
+                    story: getStory(ch.avatar, ch.name),
+                    mainViews: mainViewsSnap,
+                    callHistory,
+                    userLine: userText,
+                    isOpening: false,
+                    wasIgnoringSms: Boolean(npc?.lastIgnored),
+                });
+                ov.setBusy(false, 'На связи');
+                await speakPacket(ov, packet);
+            } catch (e) {
+                ov.setBusy(false, e?.message || 'Помехи на линии — повтори');
+            }
+        },
+        onEnd: async ({ duration, transcript }) => {
+            if (endedHandled) return;
+            endedHandled = true;
+            currentSpeech?.stop?.();
+            if (activeCallOverlay === overlay) activeCallOverlay = null;
+            if (!transcript?.length) return;
+
+            const lines = transcript.slice(-6).map(t => `${t.from === 'user' ? 'Вы' : name}: ${t.text}`);
+            const logText = `📞 Звонок (${duration || '0:01'})\n${lines.join('\n')}`;
+
+            if (npc) {
+                appendNpcCallLog(ch.avatar, npc.id, logText, ch.name);
+                const scr = getOpenScreen();
+                const active = getOpenHub()?.getActiveThread?.();
+                if (scr?.isOpen() && active?.kind === 'npc' && active.npcId === npc.id) {
+                    const updatedNpc = getStory(ch.avatar, ch.name).npcs.find(n => n.id === npc.id);
+                    const lastMsg = updatedNpc?.messages?.at(-1);
+                    if (lastMsg) scr.addMessage(lastMsg);
+                }
+            } else if (visibleConversation?.avatar === ch.avatar) {
+                const conv = visibleConversation.conversation;
+                const scr = visibleConversation.screen;
+                try {
+                    const msg = createMessage({
+                        id: newMessageId(),
+                        isUser: false,
+                        name: ch.name,
+                        text: logText,
+                        now: Date.now(),
+                    });
+                    const saved = await conv.append(msg);
+                    if (scr?.isOpen()) showSaved(scr, saved);
+                } catch {
+                    // если запись не сохранилась, звонок уже завершён
+                }
+            }
+        },
+    });
+    activeCallOverlay = overlay;
+
+    if (direction === 'outgoing') {
+        const decision = decideCallPickup({ npc, isMain: !npc, attempt });
+        const ringDelay = sleepMs(decision.ringMs);
+        const firstTurnPromise = decision.outcome === 'answer'
+            ? requestCallTurn({
+                character: ch,
+                npc,
+                story: storySnap,
+                mainViews: mainViewsSnap,
+                callHistory,
+                isOpening: true,
+                wasIgnoringSms: Boolean(npc?.lastIgnored),
+            }).catch(() => ({
+                reply: `Алло? ${npc?.lastIgnored ? 'Чего звонишь?' : 'Слушаю тебя.'}`,
+                emotion: 'neutral',
+                choices: ['Нужно срочно поговорить', 'Ты где сейчас?', 'Сбросить'],
+            }))
+            : null;
+
+        await ringDelay;
+        if (!overlay.isOpen()) return;
+        if (decision.outcome !== 'answer') {
+            overlay.showNoAnswer(decision.reason, decision.outcome);
+            return;
+        }
+        playUiSound(getSettings().uiTheme, 'call_accept', overlay.isSoundOn());
+        overlay.setState('active', 'Соединение установлено');
+        const packet = await firstTurnPromise;
+        await speakPacket(overlay, packet);
+    }
+}
+
 async function fireStoryEvent(character, reason = 'mid_chat') {
     if (!character?.avatar || !getSettings().enabled) return;
     const hub = getOpenHub();
     const active = hub?.getActiveThread?.();
     const activeNpcId = active?.kind === 'npc' && active.avatar === character.avatar ? active.npcId : null;
     const res = await triggerStoryNpcEvent(character, { reason, activeNpcId });
-    if (!res?.npc || !res.added?.length) return;
+    if (!res?.npc) return;
 
-    const lastText = res.added.at(-1)?.text || 'Новое сообщение';
-    if (activeNpcId === res.npc.id && getOpenScreen()?.isOpen()) {
-        const scr = getOpenScreen();
-        for (const msg of res.added) scr.addMessage(msg);
-        if (res.npc.choices?.length) scr.setChoices(res.npc.choices);
-        playUiSound(getSettings().uiTheme, 'incoming', getSettings().uiSounds);
-        return;
+    const s = getSettings();
+    if (res.taskCompleted) playUiSound(s.uiTheme, 'task_done', s.uiSounds);
+    if (res.story?.playerDead) playUiSound(s.uiTheme, 'death', s.uiSounds);
+
+    if (res.added?.length) {
+        const lastText = res.added.at(-1)?.text || 'Новое сообщение';
+        if (activeNpcId === res.npc.id && getOpenScreen()?.isOpen()) {
+            const scr = getOpenScreen();
+            await deliverNpcBurst(scr, res.added);
+            if (scr.isOpen() && res.npc.choices?.length) scr.setChoices(res.npc.choices);
+        } else {
+            showStoryNotification({
+                sender: res.npc.name,
+                role: res.npc.role,
+                text: lastText,
+                onClick: async () => {
+                    const h = await openMessengerHub(character.avatar);
+                    h?.openNpcDialog?.(character, res.npc.id);
+                },
+            });
+        }
     }
 
-    showStoryNotification({
-        sender: res.npc.name,
-        role: res.npc.role,
-        text: lastText,
-        onClick: async () => {
-            const h = await openMessengerHub(character.avatar);
-            h?.openNpcDialog?.(character, res.npc.id);
-        },
-    });
+    if (res.packet?.triggerCall && !res.story?.playerDead && res.npc.state !== 'dead' && res.npc.state !== 'blocked') {
+        setTimeout(() => {
+            void startPhoneCall({
+                ch: character,
+                npc: res.npc,
+                direction: 'incoming',
+                openingLine: res.packet.callOpening,
+            });
+        }, 900);
+    }
 }
 
 let silenceWatcherTimer = 0;
@@ -700,16 +969,21 @@ function openNpcConversation(ch, npcId) {
     const npc = story.npcs.find(n => n.id === npcId);
     if (!npc) return;
 
+    const initialMeta = npcBannerAndLock(npc, ch);
     const screen = openScreen({
         name: npc.name,
+        roleBadge: npc.role || '',
         avatarColor: npc.color,
-        subtitle: npc.role ? `${npc.role} · ${npc.status || 'в сети'}` : (npc.status || 'в сети'),
+        subtitle: npc.status || 'в сети',
         views: npc.messages,
         choices: npc.choices,
+        contactBanner: initialMeta.banner,
+        inputLockedReason: initialMeta.lockedReason,
         container: hub?.isOpen() ? hub.stageEl() : undefined,
         onBack: hub?.isOpen() ? () => hub.toggleSidebar() : undefined,
         onCloseApp: hub?.isOpen() ? () => hub.close() : undefined,
         enterSends: () => getSettings().enterSends,
+        onCall: () => void startPhoneCall({ ch, npc: getStory(ch.avatar, ch.name).npcs.find(n => n.id === npcId) || npc, direction: 'outgoing' }),
         onForward: view => handleForwardMessage({
             ch, view, sourceKind: 'npc', sourceNpcId: npcId, sourceName: npc.name, sourceRole: npc.role,
         }),
@@ -728,29 +1002,63 @@ function openNpcConversation(ch, npcId) {
             hub?.openMainDialog(ch.avatar);
         },
         onChoice: (choiceText, scr) => handleNpcSend(choiceText, scr),
-        onSend: (draft, scr) => handleNpcSend(draft.voice?.text || draft.text, scr, draft.forward || null),
+        onSend: (draft, scr) => handleNpcSend(draft.voice?.text || draft.text, scr, draft.forward || null, draft.voice || null),
     });
 
-    async function handleNpcSend(text, scr, forward = null) {
+    for (const m of npc.messages) {
+        if (m.isUser) screen.setRead(m.id, true);
+    }
+
+    async function handleNpcSend(text, scr, forward = null, voice = null) {
         const clean = String(text || '').trim();
-        if (!clean && !forward?.text) return;
+        if (!clean && !forward?.text && !voice) return;
         scr.setChoices([]);
         scr.setTyping(true);
         playUiSound(getSettings().uiTheme, 'sent', getSettings().uiSounds);
+        let sentMsgId = null;
         try {
             const res = await sendNpcMessage(ch, npcId, clean, {
                 forward,
+                voice,
                 onDelivered: ({ message }) => {
-                    if (message && scr.isOpen()) scr.addMessage(message);
+                    if (message && scr.isOpen()) {
+                        sentMsgId = message.id;
+                        scr.addMessage(message);
+                        scr.setRead(message.id, false);
+                    }
                 },
             });
             if (!scr.isOpen()) return;
             scr.setTyping(false);
-            if (res?.added?.length) {
-                for (const m of res.added) scr.addMessage(m);
-                playUiSound(getSettings().uiTheme, 'incoming', getSettings().uiSounds);
+            if (sentMsgId) scr.setRead(sentMsgId, true);
+
+            const curNpc = res?.npc;
+            if (curNpc) {
+                scr.setStatus(curNpc.status || 'в сети');
+                const meta = npcBannerAndLock(curNpc, ch);
+                scr.setContactBanner?.(meta.banner);
+                scr.setInputLocked?.(meta.lockedReason);
             }
-            if (res?.npc?.choices?.length) scr.setChoices(res.npc.choices);
+            if (res?.taskCompleted) playUiSound(getSettings().uiTheme, 'task_done', getSettings().uiSounds);
+            if (res?.story?.playerDead) playUiSound(getSettings().uiTheme, 'death', getSettings().uiSounds);
+
+            if (res?.added?.length) {
+                await deliverNpcBurst(scr, res.added);
+            } else if (res?.noReply) {
+                toast('info', `${curNpc?.name || npc.name}: прочитано, без ответа.`);
+            }
+            if (scr.isOpen() && res?.npc?.choices?.length) scr.setChoices(res.npc.choices);
+
+            if (res?.packet?.triggerCall && !res?.story?.playerDead && curNpc?.state !== 'dead' && curNpc?.state !== 'blocked') {
+                setTimeout(() => {
+                    void startPhoneCall({
+                        ch,
+                        npc: curNpc,
+                        direction: 'incoming',
+                        openingLine: res.packet.callOpening,
+                    });
+                }, 850);
+            }
         } catch (e) {
             if (scr.isOpen()) scr.setTyping(false);
             toast('error', e?.message || 'НПС не смог ответить. Проверь подключение модели.');
@@ -773,7 +1081,13 @@ export async function triggerProactiveNow(avatar) {
     const ctx = getCtx();
     const ch = ctx.characters?.find(entry => entry?.avatar === avatar);
     if (!ch) return;
-    let conv = activeProactiveHelpers.get(avatar)?.conv?.retain?.();
+    let conv = null;
+    try {
+        conv = activeProactiveHelpers.get(avatar)?.conv?.retain?.() || null;
+    } catch {
+        activeProactiveHelpers.delete(avatar);
+        conv = null;
+    }
     if (!conv) conv = await openConversation(ch);
     try {
         const settings = getSettings();
@@ -833,6 +1147,8 @@ export async function openMessengerHub(targetAvatar = null) {
         onHideScreen: () => getOpenScreen()?.close(true),
         onTriggerEvent: (character) => fireStoryEvent(character, 'manual'),
         onTriggerProactive: avatar => triggerProactiveNow(avatar),
+        onSimulateIncomingCall: character => startPhoneCall({ ch: character, direction: 'incoming' }),
+        onCallContact: (character, npc) => startPhoneCall({ ch: character, npc, direction: 'outgoing' }),
         onClose: () => {
             if (closingFromHub) return;
             closingFromHub = true;
@@ -999,12 +1315,14 @@ async function openForCharacter(ch, characterId) {
         markDialogRead(avatar);
         const screen = openScreen({
             name: ch.name,
+            roleBadge: getStory(ch.avatar, ch.name).mode === 'story' ? 'Главный' : '',
             avatarUrl: avatarThumbnail(avatar),
             views,
             container: hub?.isOpen() ? hub.stageEl() : undefined,
             onBack: hub?.isOpen() ? () => hub.toggleSidebar() : undefined,
             onCloseApp: hub?.isOpen() ? () => hub.close() : undefined,
             enterSends: () => getSettings().enterSends,
+            onCall: () => void startPhoneCall({ ch, direction: 'outgoing' }),
             onSend: send,
             onForward: view => handleForwardMessage({ ch, view, sourceKind: 'main', sourceName: ch.name }),
             onDeleteMessage: async (view, scr) => {

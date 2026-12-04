@@ -2,11 +2,14 @@
 import { formatTime, ONLINE_AFTER_MESSAGE_MS } from '../core/time.js';
 import { validAvatar } from '../core/settings.js';
 import { STORY_GENRES, STORY_IDEAS, genreMeta } from '../core/story.js';
+import { createEmptyScenario, exportScenarioJson } from '../core/scenarios.js';
 import { RELATIONSHIP_PRESETS, relationshipStage } from '../core/relationships.js';
 import { getCtx, getSettings, onSettingsChanged, patchSettings, toast } from '../st/ctx.js';
 import {
     getStory, saveStory, resetStory, removeStoryClue, markNpcRead,
-    onStoryChanged, startCharacterStory, isStoryBusy, removeStoryNpc,
+    onStoryChanged, onStoryBusyChanged, startCharacterStory, isStoryBusy, removeStoryNpc,
+    toggleStoryTask, saveStoryCheckpoint, restoreStoryCheckpoint,
+    listScenarios, saveCustomScenario, deleteCustomScenario, importCustomScenario, startAuthoredScenario,
 } from '../st/story-engine.js';
 import {
     getRelationship, setRelationshipPreset, onRelationshipChanged,
@@ -160,18 +163,103 @@ export async function openHub(opts = {}) {
     phSetupBtn.textContent = '🎬 Настроить сюжет и НПС';
     placeholder.append(phEmblem, phTitle, phSub, phOpenMain, phSetupBtn);
 
+    const deathOverlay = el('div', 'svz-death-overlay');
+    deathOverlay.hidden = true;
+
     stageContent.append(placeholder, setupPane);
     stage.append(stageFx, stageCloseBtn, stageContent);
-    root.append(sidebar, stage);
+    root.append(sidebar, stage, deathOverlay);
 
     let closed = false;
     let activeThread = null;
     let sidebarCollapsed = false;
+    let setupTab = 'ai';
     let setupGenre = 'horror';
     let setupSource = 'fresh';
     let setupAutoTheme = true;
+    let setupLethal = true;
     let setupHook = '';
+    let editingScenario = null;
+    let importOpen = false;
     let proactiveSending = false;
+    let eventSending = false;
+    let callSimulating = false;
+
+    function setActionLoading(btn, loading, loadingLabel = 'Загрузка…') {
+        btn.disabled = Boolean(loading);
+        btn.classList.toggle('svz-btn--loading', Boolean(loading));
+        if (loading) {
+            btn.replaceChildren();
+            const spin = el('span', 'svz-spin', { 'aria-hidden': 'true' });
+            const lbl = el('span');
+            lbl.textContent = loadingLabel;
+            btn.append(spin, lbl);
+        }
+    }
+
+    function createBusyBanner(text) {
+        const b = el('div', 'svz-busy-banner', { role: 'status' });
+        const spin = el('span', 'svz-spin', { 'aria-hidden': 'true' });
+        const lbl = el('span');
+        lbl.textContent = text;
+        b.append(spin, lbl);
+        return b;
+    }
+
+    function npcStateBadge(npc) {
+        if (!npc) return '';
+        if (npc.state === 'dead') return '☠ Нет сигнала';
+        if (npc.state === 'blocked') return '🚫 Заблокировал';
+        if (npc.state === 'restricted') return '⚠ Насторожён';
+        if (npc.lastIgnored) return '👁 Игнорит';
+        return '';
+    }
+
+    function renderDeathOverlay() {
+        const ch = getHostChar();
+        const st = ch ? getStory(ch.avatar, ch.name) : null;
+        if (!ch || !st || st.mode !== 'story' || !st.playerDead) {
+            deathOverlay.hidden = true;
+            deathOverlay.replaceChildren();
+            return;
+        }
+        deathOverlay.hidden = false;
+        deathOverlay.replaceChildren();
+        const card = el('div', 'svz-death-card');
+        const badge = el('div', 'svz-death-badge');
+        badge.textContent = `☠ ГЛАВА ${st.chapter} · ${genreMeta(st.genre).name}`;
+        const h2 = el('h2', 'svz-death-title');
+        h2.textContent = st.deathTitle || 'ВЫ ПОГИБЛИ';
+        const reason = el('p', 'svz-death-reason');
+        reason.textContent = st.deathReason || 'Роковой шаг оборвал историю.';
+        const actions = el('div', 'svz-death-actions');
+
+        if (st.checkpoints?.length) {
+            const cpBtn = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
+            cpBtn.textContent = '↺ Начать с последнего чекпоинта';
+            cpBtn.addEventListener('click', () => {
+                const restored = restoreStoryCheckpoint(ch.avatar, null, ch.name);
+                if (!restored) return;
+                toast('success', 'История восстановлена с последнего чекпоинта.');
+                renderDeathOverlay();
+                const targetNpc = restored.npcs.find(n => n.state !== 'dead' && n.state !== 'blocked') || restored.npcs[0];
+                if (targetNpc) openNpcDialog(ch, targetNpc.id);
+                else openMainDialog(ch.avatar);
+            });
+            actions.append(cpBtn);
+        }
+
+        const restartBtn = el('button', 'svz-act-btn', { type: 'button' });
+        restartBtn.textContent = '🎬 Начать сюжет заново';
+        restartBtn.addEventListener('click', () => {
+            resetStory(ch.avatar, ch.name);
+            deathOverlay.hidden = true;
+            openStorySetup();
+        });
+        actions.append(restartBtn);
+        card.append(badge, h2, reason, actions);
+        deathOverlay.append(card);
+    }
 
     function getChars() {
         const c = getCtx();
@@ -276,6 +364,7 @@ export async function openHub(opts = {}) {
         animBtn.title = settings.uiAnimations ? 'Анимации: ВКЛ (нажмите, чтобы выключить)' : 'Анимации: ВЫКЛ';
         soundBtn.innerHTML = settings.uiSounds ? ICONS.soundOn : ICONS.soundOff;
         soundBtn.classList.toggle('active', settings.uiSounds);
+        renderDeathOverlay();
     }
 
     function switchSidebarTab(id) {
@@ -284,8 +373,14 @@ export async function openHub(opts = {}) {
         renderSidebarBody();
     }
 
-    function buildThreadCard({ title, badge, avatarUrl, color, snippet, ts, unread, online, active, onClick, onDelete }) {
-        const item = el('div', `svz-dialog-item ${active ? 'active' : ''}`, { role: 'listitem', tabindex: '0' });
+    function buildThreadCard({ title, badge, statusTag, dead, avatarUrl, color, snippet, ts, unread, online, active, onClick, onDelete }) {
+        const cls = [
+            'svz-dialog-item',
+            active ? 'active' : '',
+            unread > 0 ? 'svz-dialog-item--unread' : '',
+            dead ? 'svz-dialog-item--dead' : '',
+        ].filter(Boolean).join(' ');
+        const item = el('div', cls, { role: 'listitem', tabindex: '0' });
         const avWrap = el('div', 'svz-dialog-av-wrap');
         const fallback = el('span', 'svz-dialog-av-fallback');
         fallback.textContent = String(title || '?').trim().slice(0, 1).toUpperCase();
@@ -301,15 +396,29 @@ export async function openHub(opts = {}) {
         const info = el('div', 'svz-dialog-info');
         const top = el('div', 'svz-dialog-top');
         const nameEl = el('span', 'svz-dialog-name');
-        nameEl.textContent = title;
-        if (badge) {
-            const pin = el('span', 'svz-dialog-pin');
-            pin.textContent = badge;
-            nameEl.append(pin);
-        }
+        const nameTxt = el('span', 'svz-dialog-title-text');
+        nameTxt.textContent = title;
+        nameEl.append(nameTxt);
         const timeEl = el('span', 'svz-dialog-time');
         timeEl.textContent = ts ? formatTime(ts) : '';
         top.append(nameEl, timeEl);
+
+        if (badge || statusTag) {
+            const tagsRow = el('div', 'svz-dialog-tags');
+            if (badge) {
+                const pin = el('span', 'svz-dialog-pin');
+                pin.textContent = badge;
+                tagsRow.append(pin);
+            }
+            if (statusTag) {
+                const stag = el('span', 'svz-npc-state-pill');
+                stag.textContent = statusTag;
+                tagsRow.append(stag);
+            }
+            info.append(top, tagsRow);
+        } else {
+            info.append(top);
+        }
 
         const bottom = el('div', 'svz-dialog-bottom');
         const snip = el('span', 'svz-dialog-snippet');
@@ -339,7 +448,7 @@ export async function openHub(opts = {}) {
             });
             bottom.append(del);
         }
-        info.append(top, bottom);
+        info.append(bottom);
         item.append(avWrap, info);
         item.addEventListener('click', onClick);
         item.addEventListener('keydown', e => {
@@ -379,11 +488,19 @@ export async function openHub(opts = {}) {
 
         // 2. Контакты сюжета ЭТОГО персонажа (или приглашение запустить ролевой сюжет)
         if (story.mode === 'story') {
-            if (story.objective || story.hook) {
+            if (story.objective || story.hook || story.nextHint) {
                 const quest = el('div', 'svz-quest-banner');
-                quest.innerHTML = `
-                    <div class="svz-quest-head">🎯 Глава ${story.chapter} · ${genreMeta(story.genre).name}</div>
-                    <div class="svz-quest-text">${story.objective || story.hook}</div>`;
+                const chapLabel = `🎯 Глава ${story.chapter}${story.chapterTitle ? ` · ${story.chapterTitle}` : ''} · ${genreMeta(story.genre).name}`;
+                const qHead = el('div', 'svz-quest-head');
+                qHead.textContent = chapLabel;
+                const qText = el('div', 'svz-quest-text');
+                qText.textContent = story.objective || story.hook;
+                quest.append(qHead, qText);
+                if (story.nextHint) {
+                    const qHint = el('div', 'svz-quest-hint');
+                    qHint.textContent = `💡 ${story.nextHint}`;
+                    quest.append(qHint);
+                }
                 list.append(quest);
             }
 
@@ -398,17 +515,22 @@ export async function openHub(opts = {}) {
             }
             for (const npc of story.npcs) {
                 const lastMsg = npc.messages.at(-1);
-                const snipText = lastMsg
-                    ? (lastMsg.text || (lastMsg.forward?.text ? `↪ ${lastMsg.forward.text}` : ''))
-                    : (npc.bio || 'Новый контакт в сюжете');
+                const snipText = npc.lastIgnored && npc.ignoredReason
+                    ? `👁 ${npc.ignoredReason}`
+                    : (lastMsg
+                        ? (lastMsg.text || (lastMsg.forward?.text ? `↪ ${lastMsg.forward.text}` : ''))
+                        : (npc.bio || 'Новый контакт в сюжете'));
+                const isDeadOrBlocked = npc.state === 'dead' || npc.state === 'blocked';
                 list.append(buildThreadCard({
                     title: npc.name,
                     badge: npc.role,
+                    statusTag: npcStateBadge(npc),
+                    dead: isDeadOrBlocked,
                     color: npc.color,
                     snippet: snipText,
                     ts: lastMsg?.ts,
                     unread: npc.unread,
-                    online: true,
+                    online: !isDeadOrBlocked && npc.willingness !== 'reluctant',
                     active: activeThread?.kind === 'npc' && activeThread.npcId === npc.id && setupPane.hidden,
                     onClick: () => openNpcDialog(ch, npc.id),
                     onDelete: () => {
@@ -419,11 +541,24 @@ export async function openHub(opts = {}) {
             }
 
             const foot = el('div', 'svz-dialogs-actions');
+            const busy = eventSending || isStoryBusy(ch.avatar);
             const eventBtn = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
-            eventBtn.innerHTML = `${ICONS.bolt}<span>${isStoryBusy(ch.avatar) ? 'Развитие сюжета…' : 'Следующий поворот'}</span>`;
-            eventBtn.disabled = isStoryBusy(ch.avatar);
-            eventBtn.addEventListener('click', () => opts.onTriggerEvent?.(ch, activeThread?.npcId));
+            eventBtn.innerHTML = `${ICONS.bolt}<span>Следующий поворот</span>`;
+            if (busy) setActionLoading(eventBtn, true, 'Мастер пишет поворот…');
+            eventBtn.addEventListener('click', async () => {
+                if (eventSending || isStoryBusy(ch.avatar)) return;
+                eventSending = true;
+                setActionLoading(eventBtn, true, 'Мастер пишет поворот…');
+                renderSidebarBody();
+                try {
+                    await opts.onTriggerEvent?.(ch, activeThread?.npcId);
+                } finally {
+                    eventSending = false;
+                    if (!closed) renderSidebarBody();
+                }
+            });
             foot.append(eventBtn);
+            if (busy) foot.append(createBusyBanner('Готовим сюжетный поворот и сообщения…'));
             sbBody.append(list, foot);
             return;
         }
@@ -464,10 +599,38 @@ export async function openHub(opts = {}) {
         card.innerHTML = `
             <div class="svz-side-row"><strong>${st.title || ch.name}</strong><span class="svz-dialog-pin">${g.name}</span></div>
             ${st.hook ? `<p class="svz-side-muted">${st.hook}</p>` : ''}
-            ${st.objective ? `<div class="svz-quest-banner svz-quest-banner--inline"><div class="svz-quest-head">🎯 Текущая цель</div><div class="svz-quest-text">${st.objective}</div></div>` : ''}
-            <div class="svz-side-row" style="font-size:12px;"><span>Глава ${st.chapter}</span><span>Напряжение: <b>${st.tension}%</b></span></div>
+            ${st.objective ? `<div class="svz-quest-banner svz-quest-banner--inline"><div class="svz-quest-head">🎯 Глава ${st.chapter}${st.chapterTitle ? ` · ${st.chapterTitle}` : ''}</div><div class="svz-quest-text">${st.objective}</div></div>` : ''}
+            <div class="svz-side-row" style="font-size:12px;"><span>Глава ${st.chapter}${st.lethalMode ? ' · 💀 Опасный режим' : ''}</span><span>Напряжение: <b>${st.tension}%</b></span></div>
             <div class="svz-tension-bar"><span style="width:${st.tension}%"></span></div>`;
+        if (st.nextHint) {
+            const hintBox = el('div', 'svz-hint-box');
+            hintBox.textContent = `💡 Что делать сейчас: ${st.nextHint}`;
+            card.append(hintBox);
+        }
         panel.append(card);
+
+        // Задания текущей главы
+        if (st.tasks?.length) {
+            const tasksCard = el('div', 'svz-side-card');
+            const tHead = el('strong');
+            const doneCount = st.tasks.filter(t => t.done).length;
+            tHead.textContent = `Задания (${doneCount}/${st.tasks.length})`;
+            const tList = el('div', 'svz-tasks-list');
+            for (const task of st.tasks) {
+                const lbl = el('label', `svz-task-item ${task.done ? 'done' : ''}`);
+                const chk = el('input', '', { type: 'checkbox' });
+                chk.checked = Boolean(task.done);
+                chk.addEventListener('change', () => {
+                    toggleStoryTask(ch.avatar, task.id, ch.name);
+                });
+                const span = el('span');
+                span.textContent = task.text;
+                lbl.append(chk, span);
+                tList.append(lbl);
+            }
+            tasksCard.append(tHead, tList);
+            panel.append(tasksCard);
+        }
 
         const npcsCard = el('div', 'svz-side-card');
         const nHead = el('strong');
@@ -481,8 +644,12 @@ export async function openHub(opts = {}) {
             for (const npc of st.npcs) {
                 const row = el('div', 'svz-npc-dossier');
                 const openBtn = el('button', 'svz-npc-dossier-main', { type: 'button' });
-                openBtn.innerHTML = `<strong>${npc.name} <span>· ${npc.role}</span></strong>${npc.bio ? `<small>${npc.bio}</small>` : ''}`;
+                const sTag = npcStateBadge(npc);
+                openBtn.innerHTML = `<strong>${npc.name} <span>· ${npc.role}${sTag ? ` · ${sTag}` : ''}</span></strong>${npc.bio ? `<small>${npc.bio}</small>` : ''}${npc.speechStyle ? `<small style="opacity:.75">Речь: ${npc.speechStyle}</small>` : ''}`;
                 openBtn.addEventListener('click', () => openNpcDialog(ch, npc.id));
+                const callNpcBtn = el('button', 'svz-clue-del', { type: 'button', title: 'Позвонить' });
+                callNpcBtn.textContent = '📞';
+                callNpcBtn.addEventListener('click', () => opts.onCallContact?.(ch, npc));
                 const delBtn = el('button', 'svz-clue-del', { type: 'button', title: 'Удалить контакт' });
                 delBtn.textContent = '×';
                 let armed = false;
@@ -498,7 +665,7 @@ export async function openHub(opts = {}) {
                     removeStoryNpc(ch.avatar, npc.id);
                     if (activeThread?.kind === 'npc' && activeThread.npcId === npc.id) openMainDialog(ch.avatar);
                 });
-                row.append(openBtn, delBtn);
+                row.append(openBtn, callNpcBtn, delBtn);
                 npcsCard.append(row);
             }
         }
@@ -526,11 +693,60 @@ export async function openHub(opts = {}) {
         }
         panel.append(cluesCard);
 
+        // Чекпоинты
+        const cpCard = el('div', 'svz-side-card');
+        const cpHeadRow = el('div', 'svz-side-row');
+        const cpTitle = el('strong');
+        cpTitle.textContent = `Чекпоинты (${st.checkpoints?.length || 0}/5)`;
+        const cpSaveBtn = el('button', 'svz-mode-chip', { type: 'button' });
+        cpSaveBtn.textContent = '💾 Сохранить';
+        cpSaveBtn.addEventListener('click', () => {
+            saveStoryCheckpoint(ch.avatar, `Глава ${st.chapter} · Ручное сохранение`, ch.name);
+            toast('success', 'Чекпоинт сохранён.');
+        });
+        cpHeadRow.append(cpTitle, cpSaveBtn);
+        cpCard.append(cpHeadRow);
+        if (!st.checkpoints?.length) {
+            const none = el('div', 'svz-side-muted');
+            none.textContent = 'Сохранённых точек пока нет.';
+            cpCard.append(none);
+        } else {
+            for (const cp of st.checkpoints) {
+                const row = el('div', 'svz-checkpoint-row');
+                const lbl = el('span');
+                lbl.textContent = `${cp.label} (${formatTime(cp.ts)})`;
+                const restBtn = el('button', 'svz-mode-chip', { type: 'button' });
+                restBtn.textContent = '↺ Откатить';
+                restBtn.addEventListener('click', () => {
+                    const res = restoreStoryCheckpoint(ch.avatar, cp.id, ch.name);
+                    if (res) {
+                        toast('info', `Откат к «${cp.label}».`);
+                        const first = res.npcs[0];
+                        if (first) openNpcDialog(ch, first.id);
+                        else openMainDialog(ch.avatar);
+                    }
+                });
+                row.append(lbl, restBtn);
+                cpCard.append(row);
+            }
+        }
+        panel.append(cpCard);
+
         const autoDetails = el('details', 'svz-side-details');
         const autoSum = el('summary');
-        autoSum.textContent = '⚙️ Настройки авто-событий';
+        autoSum.textContent = '⚙️ Настройки авто-событий и режима';
         autoDetails.append(autoSum);
         const autoInner = el('div', 'svz-side-details-body');
+        const lethalLbl = el('label', 'svz-drawer-toggle');
+        const lethalChk = el('input', '', { type: 'checkbox' });
+        lethalChk.checked = Boolean(st.lethalMode);
+        lethalChk.addEventListener('change', () => {
+            saveStory({ ...getStory(ch.avatar, ch.name), lethalMode: lethalChk.checked });
+        });
+        const lethalSpan = el('span');
+        lethalSpan.textContent = '💀 Реалистичные последствия (блокировки и риск гибели)';
+        lethalLbl.append(lethalChk, lethalSpan);
+
         const autoLbl = el('label', 'svz-drawer-toggle');
         const autoChk = el('input', '', { type: 'checkbox' });
         autoChk.checked = st.autoNpcEvents;
@@ -550,18 +766,30 @@ export async function openHub(opts = {}) {
             saveStory({ ...getStory(ch.avatar, ch.name), autoNpcSilenceMin: Number(minInp.value) || 5 });
         });
         minRow.append(minLbl, minInp);
-        autoInner.append(autoLbl, minRow);
+        autoInner.append(lethalLbl, autoLbl, minRow);
         autoDetails.append(autoInner);
         panel.append(autoDetails);
 
         const btns = el('div', 'svz-side-actions');
+        const busy = eventSending || isStoryBusy(ch.avatar);
         const evBtn = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
-        evBtn.textContent = isStoryBusy(ch.avatar) ? 'Развитие сюжета…' : '⚡ Следующий поворот';
-        evBtn.disabled = isStoryBusy(ch.avatar);
-        evBtn.addEventListener('click', () => opts.onTriggerEvent?.(ch, activeThread?.npcId));
+        evBtn.textContent = '⚡ Следующий поворот';
+        if (busy) setActionLoading(evBtn, true, 'Мастер пишет поворот…');
+        evBtn.addEventListener('click', async () => {
+            if (eventSending || isStoryBusy(ch.avatar)) return;
+            eventSending = true;
+            setActionLoading(evBtn, true, 'Мастер пишет поворот…');
+            renderSidebarBody();
+            try {
+                await opts.onTriggerEvent?.(ch, activeThread?.npcId);
+            } finally {
+                eventSending = false;
+                if (!closed) renderSidebarBody();
+            }
+        });
 
         const reBtn = el('button', 'svz-act-btn', { type: 'button' });
-        reBtn.textContent = '🎬 Новый сюжет';
+        reBtn.textContent = '🎬 Новый сюжет / Свои истории';
         reBtn.addEventListener('click', () => openStorySetup());
 
         const rstBtn = el('button', 'svz-act-btn svz-act-btn--danger', { type: 'button' });
@@ -570,7 +798,9 @@ export async function openHub(opts = {}) {
             resetStory(ch.avatar, ch.name);
             openMainDialog(ch.avatar);
         });
-        btns.append(evBtn, reBtn, rstBtn);
+        btns.append(evBtn);
+        if (busy) btns.append(createBusyBanner('Создаём новую сцену и сообщения НПС…'));
+        btns.append(reBtn, rstBtn);
         panel.append(btns);
 
         sbBody.append(panel);
@@ -636,10 +866,12 @@ export async function openHub(opts = {}) {
         proLbl.append(proChk, proSpan);
 
         const proBtn = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
-        proBtn.textContent = proactiveSending ? 'Пишет сообщение…' : '⚡ Попросить написать сейчас';
-        proBtn.disabled = proactiveSending;
+        proBtn.textContent = '⚡ Попросить написать сейчас';
+        if (proactiveSending) setActionLoading(proBtn, true, 'Персонаж набирает сообщение…');
         proBtn.addEventListener('click', async () => {
+            if (proactiveSending) return;
             proactiveSending = true;
+            setActionLoading(proBtn, true, 'Персонаж набирает сообщение…');
             renderSidebarBody();
             try {
                 await opts.onTriggerProactive?.(ch.avatar);
@@ -650,7 +882,27 @@ export async function openHub(opts = {}) {
                 if (!closed) renderSidebarBody();
             }
         });
+        const callBtn = el('button', 'svz-act-btn', { type: 'button' });
+        callBtn.textContent = `📞 Входящий звонок от ${ch.name}`;
+        if (callSimulating) setActionLoading(callBtn, true, 'Соединяем вызов…');
+        callBtn.addEventListener('click', async () => {
+            if (callSimulating) return;
+            callSimulating = true;
+            setActionLoading(callBtn, true, 'Соединяем вызов…');
+            renderSidebarBody();
+            try {
+                await opts.onSimulateIncomingCall?.(ch);
+            } catch (e) {
+                toast('error', e?.message || 'Не удалось начать входящий звонок.');
+            } finally {
+                callSimulating = false;
+                if (!closed) renderSidebarBody();
+            }
+        });
         proCard.append(proLbl, proBtn);
+        if (proactiveSending) proCard.append(createBusyBanner(`${ch.name} пишет вам прямо сейчас…`));
+        proCard.append(callBtn);
+        if (callSimulating) proCard.append(createBusyBanner('Запускаем входящий вызов…'));
         panel.append(proCard);
 
         // 3. Лента моментов отношений
@@ -761,6 +1013,190 @@ export async function openHub(opts = {}) {
         else renderDialogsTab();
     }
 
+    function renderScenarioEditor(wrap, ch) {
+        const sc = editingScenario;
+        const form = el('div', 'svz-editor-form');
+
+        const eHead = el('div', 'svz-side-row');
+        const eTitle = el('strong');
+        eTitle.textContent = sc.builtin ? 'Копия истории в редактор' : 'Редактор своей истории';
+        const cancelEditBtn = el('button', 'svz-mode-chip', { type: 'button' });
+        cancelEditBtn.textContent = '← К списку историй';
+        cancelEditBtn.addEventListener('click', () => {
+            editingScenario = null;
+            renderStorySetup();
+        });
+        eHead.append(eTitle, cancelEditBtn);
+        form.append(eHead);
+
+        const mkField = (label, val, onChange, placeholderText = '', rows = 0) => {
+            const box = el('div', 'svz-editor-field');
+            const lbl = el('label', 'svz-setup-label');
+            lbl.textContent = label;
+            const ctrl = rows > 0
+                ? el('textarea', 'svz-setup-textarea', { rows: String(rows), placeholder: placeholderText })
+                : el('input', 'svz-editor-input', { type: 'text', placeholder: placeholderText });
+            ctrl.value = val || '';
+            ctrl.addEventListener('input', () => onChange(ctrl.value));
+            box.append(lbl, ctrl);
+            return box;
+        };
+
+        const row1 = el('div', 'svz-editor-grid2');
+        row1.append(
+            mkField('Название истории', sc.title, v => { sc.title = v; }, 'Например: Ночной звонок с трассы'),
+            mkField('Автор (вы с подругой)', sc.author, v => { sc.author = v; }, 'Слопи & ...'),
+        );
+        form.append(row1);
+
+        const genreSelBox = el('div', 'svz-editor-field');
+        const gsLbl = el('label', 'svz-setup-label');
+        gsLbl.textContent = 'Жанр и атмосфера';
+        const gsSel = el('select', 'svz-editor-input');
+        for (const g of STORY_GENRES.filter(x => x.id !== 'normal')) {
+            const opt = el('option', '', { value: g.id });
+            opt.textContent = g.name;
+            if (sc.genre === g.id) opt.selected = true;
+            gsSel.append(opt);
+        }
+        gsSel.addEventListener('change', () => {
+            sc.genre = gsSel.value;
+            sc.theme = genreMeta(gsSel.value).theme || 'duskwood';
+        });
+        genreSelBox.append(gsLbl, gsSel);
+        form.append(genreSelBox);
+
+        const lethalEdLbl = el('label', 'svz-drawer-toggle');
+        const lethalEdChk = el('input', '', { type: 'checkbox' });
+        lethalEdChk.checked = sc.lethalMode !== false;
+        lethalEdChk.addEventListener('change', () => { sc.lethalMode = lethalEdChk.checked; });
+        const lethalEdTxt = el('span');
+        lethalEdTxt.textContent = '💀 Включить реалистичные последствия (блокировки и риск гибели)';
+        lethalEdLbl.append(lethalEdChk, lethalEdTxt);
+        form.append(lethalEdLbl);
+
+        form.append(
+            mkField('Краткое описание (для карточки)', sc.summary, v => { sc.summary = v; }, 'О чём история…', 2),
+            mkField('Завязка истории', sc.hook, v => { sc.hook = v; }, 'С чего всё начинается…', 2),
+            mkField('Цель 1-й главы и подсказка игроку', sc.objective, v => { sc.objective = v; }, 'Что нужно выяснить…'),
+            mkField('Наводка (💡 что делать сейчас)', sc.nextHint, v => { sc.nextHint = v; }, 'У кого спросить в первую очередь…'),
+            mkField('Задания главы (каждое с новой строки)', (sc.tasks || []).join('\n'), v => { sc.tasks = v.split(/\r?\n/).map(s => s.trim()).filter(Boolean); }, 'Связаться с…\nПроверить…', 2),
+            mkField('Стартовые улики (с новой строки)', (sc.clues || []).join('\n'), v => { sc.clues = v.split(/\r?\n/).map(s => s.trim()).filter(Boolean); }, 'Камера отключилась в 01:14', 2),
+            mkField('Прописанные повороты сюжета (для ИИ-мастера, с новой строки)', (sc.twists || []).join('\n'), v => { sc.twists = v.split(/\r?\n/).map(s => s.trim()).filter(Boolean); }, 'Сторож видел машину, но молчит за деньги…', 3),
+            mkField('Возможные развязки / финалы (с новой строки)', (sc.endings || []).join('\n'), v => { sc.endings = v.split(/\r?\n/).map(s => s.trim()).filter(Boolean); }, 'Спасти героя / Попасть в ловушку', 2),
+        );
+
+        const npcSecHead = el('div', 'svz-side-row');
+        const npcSecTitle = el('strong');
+        npcSecTitle.textContent = `Персонажи истории (${sc.characters.length})`;
+        const addNpcBtn = el('button', 'svz-mode-chip', { type: 'button' });
+        addNpcBtn.textContent = '➕ Добавить персонажа';
+        addNpcBtn.addEventListener('click', () => {
+            sc.characters.push({
+                id: `npc_${Date.now().toString(36)}`,
+                name: '',
+                role: '',
+                bio: '',
+                secret: '',
+                speechStyle: 'живо, по-разговорному',
+                willingness: 'normal',
+                status: 'в сети',
+                openingMessages: [''],
+                openingChoices: [''],
+            });
+            renderStorySetup();
+        });
+        npcSecHead.append(npcSecTitle, addNpcBtn);
+        form.append(npcSecHead);
+
+        sc.characters.forEach((npc, idx) => {
+            const nCard = el('div', 'svz-npc-editor-card');
+            const nTop = el('div', 'svz-side-row');
+            const nIdx = el('strong');
+            nIdx.textContent = `Персонаж #${idx + 1}${npc.name ? ` · ${npc.name}` : ''}`;
+            nTop.append(nIdx);
+            if (sc.characters.length > 1) {
+                const rmBtn = el('button', 'svz-clue-del', { type: 'button', title: 'Удалить персонажа' });
+                rmBtn.textContent = '×';
+                rmBtn.addEventListener('click', () => {
+                    sc.characters.splice(idx, 1);
+                    renderStorySetup();
+                });
+                nTop.append(rmBtn);
+            }
+            nCard.append(nTop);
+
+            const nGrid = el('div', 'svz-editor-grid2');
+            nGrid.append(
+                mkField('Имя / Позывной', npc.name, v => { npc.name = v; }, 'Например: Влад'),
+                mkField('Роль в сюжете', npc.role, v => { npc.role = v; }, 'Например: Свидетель / Хакер'),
+            );
+            nCard.append(nGrid);
+
+            const willBox = el('div', 'svz-editor-field');
+            const wLbl = el('label', 'svz-setup-label');
+            wLbl.textContent = 'Готовность говорить и брать трубку';
+            const wSel = el('select', 'svz-editor-input');
+            for (const [wv, wtxt] of [
+                ['eager', 'Охотно пишет сам и берёт трубку'],
+                ['normal', 'Обычная (отвечает по ситуации)'],
+                ['reluctant', 'Нехотя (может игнорить и не брать трубку)'],
+                ['hostile', 'Враждебная (грубит, сбрасывает звонки)'],
+            ]) {
+                const o = el('option', '', { value: wv });
+                o.textContent = wtxt;
+                if (npc.willingness === wv) o.selected = true;
+                wSel.append(o);
+            }
+            wSel.addEventListener('change', () => { npc.willingness = wSel.value; });
+            willBox.append(wLbl, wSel);
+            nCard.append(willBox);
+
+            nCard.append(
+                mkField('Досье (кто этот персонаж)', npc.bio, v => { npc.bio = v; }, 'Коротко кто он…'),
+                mkField('Скрытый мотив / тайна', npc.secret, v => { npc.secret = v; }, 'Что скрывает от игрока…'),
+                mkField('Манера письма и речи', npc.speechStyle, v => { npc.speechStyle = v; }, 'Сленг, опечатки от стресса, без смайлов…'),
+                mkField('Стартовые сообщения (по строкам)', (npc.openingMessages || []).join('\n'), v => { npc.openingMessages = v.split(/\r?\n/).map(s => s.trim()).filter(Boolean); }, 'Первое сообщение\nВторое сообщение', 2),
+                mkField('Варианты ответа игроку (по строкам)', (npc.openingChoices || []).join('\n'), v => { npc.openingChoices = v.split(/\r?\n/).map(s => s.trim()).filter(Boolean); }, 'Вариант 1\nВариант 2', 2),
+            );
+            form.append(nCard);
+        });
+
+        const edBtns = el('div', 'svz-editor-actions');
+        const saveBtn = el('button', 'svz-act-btn', { type: 'button' });
+        saveBtn.textContent = '💾 Сохранить в библиотеку';
+        const saveAndRunBtn = el('button', 'svz-stage-cta', { type: 'button' });
+        saveAndRunBtn.textContent = '▶ Сохранить и играть';
+
+        const commitScenario = (andRun) => {
+            if (!String(sc.title || '').trim()) {
+                toast('warning', 'Укажи название истории.');
+                return;
+            }
+            if (!sc.characters.some(c => String(c.name || '').trim())) {
+                toast('warning', 'Укажи имя хотя бы одного персонажа.');
+                return;
+            }
+            const saved = saveCustomScenario({ ...sc, builtin: false });
+            editingScenario = null;
+            toast('success', `История «${saved.title}» сохранена.`);
+            if (andRun) {
+                if (setupAutoTheme && saved.theme) patchSettings({ uiTheme: saved.theme });
+                const res = startAuthoredScenario(ch, saved);
+                setupPane.hidden = true;
+                if (res.npc) openNpcDialog(ch, res.npc.id);
+                else openMainDialog(ch.avatar);
+            } else {
+                renderStorySetup();
+            }
+        };
+        saveBtn.addEventListener('click', () => commitScenario(false));
+        saveAndRunBtn.addEventListener('click', () => commitScenario(true));
+        edBtns.append(saveBtn, saveAndRunBtn);
+        form.append(edBtns);
+        wrap.append(form);
+    }
+
     function renderStorySetup() {
         const ch = getHostChar();
         if (!ch) return;
@@ -775,21 +1211,196 @@ export async function openHub(opts = {}) {
         backBtn.innerHTML = `${ICONS.back}<span>Назад</span>`;
         backBtn.addEventListener('click', () => {
             setupPane.hidden = true;
+            editingScenario = null;
             if (window.innerWidth < DESKTOP_BP) setView('list');
         });
         const h2 = el('h2');
-        h2.textContent = `Настройка сюжета · ${ch.name}`;
+        h2.textContent = `Режим и сюжет · ${ch.name}`;
         topBar.append(backBtn, h2);
         wrap.append(topBar);
 
+        const modeTabs = el('div', 'svz-setup-tabs');
+        for (const [tid, tlabel] of [
+            ['ai', '🤖 ИИ-сюжет'],
+            ['authored', '📖 Готовые и свои истории'],
+            ['normal', '💬 Обычный чат'],
+        ]) {
+            const tb = el('button', `svz-setup-tab ${setupTab === tid ? 'active' : ''}`, { type: 'button' });
+            tb.textContent = tlabel;
+            tb.addEventListener('click', () => {
+                setupTab = tid;
+                if (tid !== 'authored') editingScenario = null;
+                renderStorySetup();
+            });
+            modeTabs.append(tb);
+        }
+        wrap.append(modeTabs);
+
+        if (setupTab === 'normal') {
+            const p = el('p', 'svz-setup-desc');
+            p.textContent = `Обычная свободная переписка один на один с ${ch.name} без побочных НПС и глав.`;
+            const goNorm = el('button', 'svz-stage-cta svz-setup-go', { type: 'button' });
+            goNorm.textContent = '💬 Переключить в обычный чат';
+            goNorm.addEventListener('click', () => {
+                resetStory(ch.avatar, ch.name);
+                setupPane.hidden = true;
+                openMainDialog(ch.avatar);
+            });
+            wrap.append(p, goNorm);
+            setupPane.append(wrap);
+            return;
+        }
+
+        if (setupTab === 'authored') {
+            if (editingScenario) {
+                renderScenarioEditor(wrap, ch);
+                setupPane.append(wrap);
+                return;
+            }
+            const descA = el('p', 'svz-setup-desc');
+            descA.textContent = 'Выбирайте готовые истории или создавайте свои с подругой: прописывайте персонажей, их стиль речи, завязки, повороты, улики и финалы, делитесь ими через JSON.';
+            const toolRow = el('div', 'svz-scenario-toolbar');
+            const newScBtn = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
+            newScBtn.textContent = '➕ Создать свою историю';
+            newScBtn.addEventListener('click', () => {
+                editingScenario = createEmptyScenario();
+                renderStorySetup();
+            });
+            const impToggleBtn = el('button', 'svz-act-btn', { type: 'button' });
+            impToggleBtn.textContent = importOpen ? 'Скрыть импорт' : '📥 Импорт JSON';
+            impToggleBtn.addEventListener('click', () => {
+                importOpen = !importOpen;
+                renderStorySetup();
+            });
+            toolRow.append(newScBtn, impToggleBtn);
+            wrap.append(descA, toolRow);
+
+            if (importOpen) {
+                const impBox = el('div', 'svz-side-card');
+                const impArea = el('textarea', 'svz-setup-textarea', {
+                    rows: '4',
+                    placeholder: 'Вставьте JSON истории, полученный от подруги, или выберите .json файл…',
+                });
+                const impActions = el('div', 'svz-side-row');
+                const fileInp = el('input', '', { type: 'file', accept: 'application/json,.json' });
+                fileInp.hidden = true;
+                fileInp.addEventListener('change', async () => {
+                    const f = fileInp.files?.[0];
+                    if (!f) return;
+                    try {
+                        const txt = await f.text();
+                        const sc = importCustomScenario(txt);
+                        importOpen = false;
+                        toast('success', `Импортирована история «${sc.title}»!`);
+                        renderStorySetup();
+                    } catch (e) {
+                        toast('error', e?.message || 'Ошибка импорта.');
+                    }
+                });
+                const pickFileBtn = el('button', 'svz-mode-chip', { type: 'button' });
+                pickFileBtn.textContent = '📁 Загрузить файл .json';
+                pickFileBtn.addEventListener('click', () => fileInp.click());
+                const doImpBtn = el('button', 'svz-mode-chip active', { type: 'button' });
+                doImpBtn.textContent = '✔ Импортировать текст';
+                doImpBtn.addEventListener('click', () => {
+                    try {
+                        const sc = importCustomScenario(impArea.value);
+                        importOpen = false;
+                        toast('success', `Импортирована история «${sc.title}»!`);
+                        renderStorySetup();
+                    } catch (e) {
+                        toast('error', e?.message || 'Ошибка JSON.');
+                    }
+                });
+                impActions.append(pickFileBtn, doImpBtn, fileInp);
+                impBox.append(impArea, impActions);
+                wrap.append(impBox);
+            }
+
+            const scenarios = listScenarios();
+            const cards = el('div', 'svz-scenario-list');
+            for (const sc of scenarios) {
+                const item = el('div', 'svz-scenario-card');
+                const head = el('div', 'svz-side-row');
+                const titleEl = el('strong');
+                titleEl.textContent = sc.title;
+                const metaTag = el('span', 'svz-dialog-pin');
+                metaTag.textContent = `${genreMeta(sc.genre).name} · ${sc.characters.length} перс.`;
+                head.append(titleEl, metaTag);
+                const sub = el('div', 'svz-side-muted');
+                sub.textContent = `${sc.author}${sc.builtin ? ' · шаблон' : ' · своя история'}`;
+                const sum = el('p', 'svz-scenario-summary');
+                sum.textContent = sc.summary || sc.hook || 'Авторский интерактивный сюжет';
+
+                const acts = el('div', 'svz-scenario-actions');
+                const playBtn = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
+                playBtn.textContent = '▶ Играть';
+                playBtn.addEventListener('click', () => {
+                    if (setupAutoTheme && sc.theme) patchSettings({ uiTheme: sc.theme });
+                    const res = startAuthoredScenario(ch, sc);
+                    setupPane.hidden = true;
+                    if (res.npc) {
+                        showStoryNotification({
+                            sender: res.npc.name,
+                            role: res.npc.role,
+                            text: res.added?.at(-1)?.text || sc.hook,
+                            onClick: () => openNpcDialog(ch, res.npc.id),
+                        });
+                        openNpcDialog(ch, res.npc.id);
+                    } else {
+                        openMainDialog(ch.avatar);
+                    }
+                });
+                const editBtn = el('button', 'svz-mode-chip', { type: 'button' });
+                editBtn.textContent = sc.builtin ? '📋 На базе этой' : '✏ Редактировать';
+                editBtn.addEventListener('click', () => {
+                    editingScenario = JSON.parse(JSON.stringify(sc));
+                    if (sc.builtin) {
+                        editingScenario.builtin = false;
+                        editingScenario.id = `sc_${Date.now().toString(36)}`;
+                        editingScenario.title = `${sc.title} (своя версия)`;
+                    }
+                    renderStorySetup();
+                });
+                const expBtn = el('button', 'svz-mode-chip', { type: 'button' });
+                expBtn.textContent = '📤 JSON';
+                expBtn.addEventListener('click', () => {
+                    const blob = new Blob([exportScenarioJson(sc)], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `${sc.id || 'story'}.json`;
+                    a.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    toast('info', 'Файл .json скачан — можно отправить подруге!');
+                });
+                acts.append(playBtn, editBtn, expBtn);
+                if (!sc.builtin) {
+                    const delBtn = el('button', 'svz-clue-del', { type: 'button', title: 'Удалить историю' });
+                    delBtn.textContent = '🗑';
+                    delBtn.addEventListener('click', () => {
+                        deleteCustomScenario(sc.id);
+                        toast('info', `История «${sc.title}» удалена.`);
+                        renderStorySetup();
+                    });
+                    acts.append(delBtn);
+                }
+                item.append(head, sub, sum, acts);
+                cards.append(item);
+            }
+            wrap.append(cards);
+            setupPane.append(wrap);
+            return;
+        }
+
         const desc = el('p', 'svz-setup-desc');
-        desc.textContent = 'Выберите режим и жанр: НПС-персонажи будут писать вам прямо в телефон как живые участники истории, без авторского текста.';
+        desc.textContent = 'ИИ-мастер сгенерирует историю с главами, задачами, разными стилями речи и реальными последствиями вокруг мира персонажа.';
         wrap.append(desc);
 
         const gLabel = el('div', 'svz-setup-label');
         gLabel.textContent = 'Жанр и атмосфера';
         const gGrid = el('div', 'svz-genre-grid');
-        for (const g of STORY_GENRES) {
+        for (const g of STORY_GENRES.filter(item => item.id !== 'normal')) {
             const card = el('button', `svz-genre-card ${setupGenre === g.id ? 'active' : ''}`, { type: 'button' });
             card.innerHTML = `<strong>${g.name}</strong><span>${g.desc}</span>`;
             card.addEventListener('click', () => {
@@ -800,91 +1411,96 @@ export async function openHub(opts = {}) {
         }
         wrap.append(gLabel, gGrid);
 
-        if (setupGenre !== 'normal') {
-            const ctx = getCtx();
-            const activeStChar = !ctx?.groupId && ctx?.characterId != null ? ctx?.characters?.[ctx.characterId] : null;
-            const canUseStChat = Boolean(
-                activeStChar?.avatar === ch.avatar
-                && Array.isArray(ctx?.chat)
-                && ctx.chat.some(m => m && !m.is_system && String(m.mes || '').trim()),
-            );
-            if (!canUseStChat) setupSource = 'fresh';
-            if (canUseStChat) {
-                const srcRow = el('div', 'svz-setup-sources');
-                for (const [sid, slabel] of [
-                    ['fresh', '✨ Придумать новую историю'],
-                    ['from_st', '📜 Продолжить из чата таверны'],
-                ]) {
-                    const sb = el('button', `svz-mode-chip ${setupSource === sid ? 'active' : ''}`, { type: 'button' });
-                    sb.textContent = slabel;
-                    sb.addEventListener('click', () => { setupSource = sid; renderStorySetup(); });
-                    srcRow.append(sb);
-                }
-                wrap.append(srcRow);
+        const ctx = getCtx();
+        const activeStChar = !ctx?.groupId && ctx?.characterId != null ? ctx?.characters?.[ctx.characterId] : null;
+        const canUseStChat = Boolean(
+            activeStChar?.avatar === ch.avatar
+            && Array.isArray(ctx?.chat)
+            && ctx.chat.some(m => m && !m.is_system && String(m.mes || '').trim()),
+        );
+        if (!canUseStChat) setupSource = 'fresh';
+        if (canUseStChat) {
+            const srcRow = el('div', 'svz-setup-sources');
+            for (const [sid, slabel] of [
+                ['fresh', '✨ Придумать новую историю'],
+                ['from_st', '📜 Продолжить из чата таверны'],
+            ]) {
+                const sb = el('button', `svz-mode-chip ${setupSource === sid ? 'active' : ''}`, { type: 'button' });
+                sb.textContent = slabel;
+                sb.addEventListener('click', () => { setupSource = sid; renderStorySetup(); });
+                srcRow.append(sb);
             }
-
-            const ideas = STORY_IDEAS[setupGenre] || [];
-            if (ideas.length) {
-                const iLbl = el('div', 'svz-setup-label');
-                iLbl.textContent = 'Готовые идеи завязки (в 1 клик)';
-                const iWrap = el('div', 'svz-setup-ideas');
-                for (const idea of ideas) {
-                    const chip = el('button', `svz-idea-chip ${setupHook.trim() === idea ? 'active' : ''}`, { type: 'button' });
-                    chip.textContent = idea;
-                    chip.addEventListener('click', () => {
-                        setupHook = idea;
-                        renderStorySetup();
-                    });
-                    iWrap.append(chip);
-                }
-                wrap.append(iLbl, iWrap);
-            }
-
-            const hookLbl = el('div', 'svz-setup-label');
-            hookLbl.textContent = 'Своя завязка или пожелание (необязательно)';
-            const hookArea = el('textarea', 'svz-setup-textarea', {
-                rows: '2',
-                placeholder: 'Опиши свою сцену, тайну или выбери идею выше…',
-            });
-            hookArea.value = setupHook;
-            hookArea.addEventListener('input', () => { setupHook = hookArea.value; });
-            wrap.append(hookLbl, hookArea);
-
-            const autoThLbl = el('label', 'svz-drawer-toggle');
-            const autoThChk = el('input', '', { type: 'checkbox' });
-            autoThChk.checked = setupAutoTheme;
-            autoThChk.addEventListener('change', () => { setupAutoTheme = autoThChk.checked; });
-            const autoThSpan = el('span');
-            const recTheme = genreMeta(setupGenre).theme;
-            autoThSpan.textContent = recTheme
-                ? `Автоматически включить подходящую тему («${themeMeta(recTheme).name}»)`
-                : 'Подобрать подходящую тему под жанр';
-            autoThLbl.append(autoThChk, autoThSpan);
-            wrap.append(autoThLbl);
+            wrap.append(srcRow);
         }
+
+        const ideas = STORY_IDEAS[setupGenre] || [];
+        if (ideas.length) {
+            const iLbl = el('div', 'svz-setup-label');
+            iLbl.textContent = 'Готовые идеи завязки (в 1 клик)';
+            const iWrap = el('div', 'svz-setup-ideas');
+            for (const idea of ideas) {
+                const chip = el('button', `svz-idea-chip ${setupHook.trim() === idea ? 'active' : ''}`, { type: 'button' });
+                chip.textContent = idea;
+                chip.addEventListener('click', () => {
+                    setupHook = idea;
+                    renderStorySetup();
+                });
+                iWrap.append(chip);
+            }
+            wrap.append(iLbl, iWrap);
+        }
+
+        const hookLbl = el('div', 'svz-setup-label');
+        hookLbl.textContent = 'Своя завязка или пожелание (необязательно)';
+        const hookArea = el('textarea', 'svz-setup-textarea', {
+            rows: '2',
+            placeholder: 'Опиши свою сцену, тайну или выбери идею выше…',
+        });
+        hookArea.value = setupHook;
+        hookArea.addEventListener('input', () => { setupHook = hookArea.value; });
+        wrap.append(hookLbl, hookArea);
+
+        const autoThLbl = el('label', 'svz-drawer-toggle');
+        const autoThChk = el('input', '', { type: 'checkbox' });
+        autoThChk.checked = setupAutoTheme;
+        autoThChk.addEventListener('change', () => { setupAutoTheme = autoThChk.checked; });
+        const autoThSpan = el('span');
+        const recTheme = genreMeta(setupGenre).theme;
+        autoThSpan.textContent = recTheme
+            ? `Автоматически включить подходящую тему («${themeMeta(recTheme).name}»)`
+            : 'Подобрать подходящую тему под жанр';
+        autoThLbl.append(autoThChk, autoThSpan);
+        wrap.append(autoThLbl);
+
+        const lethalLbl = el('label', 'svz-drawer-toggle');
+        const lethalChk = el('input', '', { type: 'checkbox' });
+        lethalChk.checked = setupLethal;
+        lethalChk.addEventListener('change', () => { setupLethal = lethalChk.checked; });
+        const lethalSpan = el('span');
+        lethalSpan.textContent = '💀 Реалистичные последствия (блокировки контактов и риск гибели)';
+        lethalLbl.append(lethalChk, lethalSpan);
+        wrap.append(lethalLbl);
 
         const goBtn = el('button', 'svz-stage-cta svz-setup-go', { type: 'button' });
         const busy = isStoryBusy(ch.avatar);
-        goBtn.disabled = busy;
-        goBtn.textContent = busy
-            ? 'Мастер готовит историю и НПС…'
-            : (setupGenre === 'normal' ? 'Переключить в обычную переписку' : '🚀 Запустить сюжет');
+        goBtn.textContent = '🚀 Запустить сюжет';
+        if (busy) setActionLoading(goBtn, true, 'Мастер готовит завязку, контакты и задачи…');
         goBtn.addEventListener('click', async () => {
-            if (setupGenre === 'normal') {
-                resetStory(ch.avatar, ch.name);
-                setupPane.hidden = true;
-                openMainDialog(ch.avatar);
-                return;
-            }
+            if (isStoryBusy(ch.avatar)) return;
             const rec = genreMeta(setupGenre).theme;
             if (setupAutoTheme && rec) patchSettings({ uiTheme: rec });
-            goBtn.disabled = true;
-            goBtn.textContent = 'Мастер придумывает завязку и первого НПС…';
+            setActionLoading(goBtn, true, 'Мастер придумывает завязку, НПС и задачи…');
+            let banner = goBtn.nextElementSibling;
+            if (!banner?.classList?.contains('svz-busy-banner')) {
+                banner = createBusyBanner('Создаём историю, задания и участников — подожди пару секунд…');
+                goBtn.after(banner);
+            }
             try {
                 const res = await startCharacterStory(ch, {
                     genre: setupGenre,
                     sourceMode: setupSource,
                     customHook: setupHook,
+                    lethalMode: setupLethal,
                 });
                 setupPane.hidden = true;
                 if (res?.npc) {
@@ -905,6 +1521,7 @@ export async function openHub(opts = {}) {
             }
         });
         wrap.append(goBtn);
+        if (busy) wrap.append(createBusyBanner('Создаём историю, задания и участников…'));
         setupPane.append(wrap);
     }
 
@@ -1079,6 +1696,11 @@ export async function openHub(opts = {}) {
 
     const unsubRecent = onRecentChanged(() => renderSidebarBody());
     const unsubStory = onStoryChanged(() => { applyThemeAttrs(); renderSidebarBody(); });
+    const unsubBusy = onStoryBusyChanged(() => {
+        if (closed) return;
+        renderSidebarBody();
+        if (!setupPane.hidden && !editingScenario && setupTab === 'ai') renderStorySetup();
+    });
     const unsubRel = onRelationshipChanged(() => { renderCharPickerHeader(); if (sidebarTab === 'relation') renderSidebarBody(); });
     onSettingsChanged(next => { applyThemeAttrs(next); renderSidebarBody(); });
 
@@ -1087,6 +1709,7 @@ export async function openHub(opts = {}) {
         closed = true;
         unsubRecent();
         unsubStory();
+        unsubBusy();
         unsubRel();
         document.removeEventListener('keydown', onKey, true);
         window.removeEventListener('resize', onResize);

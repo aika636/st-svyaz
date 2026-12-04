@@ -15,6 +15,41 @@ function safeThemeId(explicit) {
     if (explicit) return explicit;
     try { return getSettings()?.uiTheme || 'telegram'; } catch { return 'telegram'; }
 }
+
+function readGlyphs(themeId) {
+    switch (themeId) {
+    case 'medieval': return { pending: '⏳', unread: '✉', read: '✒' };
+    case 'mystic': return { pending: '✧', unread: '☽', read: '✦✦' };
+    case 'novella': return { pending: '♡', unread: '♡', read: '♥' };
+    case 'cyberpunk': return { pending: '◌', unread: '▸', read: '▸▸' };
+    case 'duskwood': return { pending: '◌', unread: '○', read: '●✓' };
+    case 'silenthill': return { pending: '…', unread: '〰', read: '✦' };
+    case 'bunker': return { pending: '·', unread: '▪', read: '▪▪' };
+    case 'tlou': return { pending: '·', unread: '◇', read: '◆' };
+    case 'metro': return { pending: '·', unread: '⚡', read: '⚡⚡' };
+    default: return { pending: '◔', unread: '✓', read: '✓✓' };
+    }
+}
+
+function applyReadIndicator(readEl, themeId, stateName, animate = false) {
+    if (!readEl) return;
+    const prev = readEl.dataset.readState;
+    const next = stateName === 'pending' ? 'pending' : (stateName === 'read' ? 'read' : 'unread');
+    const glyphs = readGlyphs(themeId);
+    readEl.hidden = false;
+    readEl.dataset.readState = next;
+    readEl.textContent = glyphs[next];
+    const label = next === 'pending'
+        ? 'Отправляется…'
+        : (next === 'read' ? 'Прочитано' : 'Доставлено · не прочитано');
+    readEl.setAttribute('aria-label', label);
+    readEl.title = label;
+    if (animate && prev !== 'read' && next === 'read') {
+        readEl.classList.remove('svz-read--just-read');
+        void readEl.offsetWidth;
+        readEl.classList.add('svz-read--just-read');
+    }
+}
 const FOLLOW_END_PX = 80;
 const VOICE_WAVE_HEIGHTS = [7, 13, 19, 10, 16, 24, 18, 8, 14, 21, 11, 17, 23, 12];
 const VOICE_WAVE_BARS = 28;
@@ -106,8 +141,15 @@ export function openScreen(opts) {
     const title = el('div', 'svz-title');
     const nameRow = el('div', 'svz-name-row');
     const nameEl = el('div', 'svz-name'); nameEl.textContent = opts.name;
+    nameRow.append(nameEl);
+    if (opts.roleBadge) {
+        const rolePill = el('span', 'svz-header-role-pill');
+        rolePill.textContent = String(opts.roleBadge).trim();
+        rolePill.title = rolePill.textContent;
+        nameRow.append(rolePill);
+    }
     const hudChip = el('span', 'svz-hud-chip');
-    nameRow.append(nameEl, hudChip);
+    nameRow.append(hudChip);
     const statusEl = el('div', 'svz-status svz-presence');
     const statusText = el('span', 'svz-status-text');
     const moodIndicator = el('span', 'svz-mood-indicator', { role: 'img' });
@@ -125,20 +167,47 @@ export function openScreen(opts) {
     statusEl.append(statusText, moodIndicator);
     title.append(nameRow, statusEl);
     header.append(back, avWrap, title, reconcile);
+    if (opts.onCall) {
+        const callBtn = button('svz-call-btn', 'Позвонить', '📞');
+        callBtn.addEventListener('click', () => opts.onCall?.(api));
+        header.append(callBtn);
+    }
     let chatMenu = null;
-    if (opts.onClearChat || opts.onDeleteContact) {
+    let menuBtnRef = null;
+    let menuWrapRef = null;
+    if (opts.onClearChat || opts.onDeleteContact || opts.onCall) {
         const menuWrap = el('div', 'svz-chat-menu-wrap');
         const menuBtn = button('svz-chat-menu-btn', 'Действия чата', '⋮');
         menuBtn.setAttribute('aria-expanded', 'false');
         chatMenu = el('div', 'svz-chat-menu');
         chatMenu.hidden = true;
+        menuBtnRef = menuBtn;
+        menuWrapRef = menuWrap;
+
+        function closeMenu() {
+            if (!chatMenu || chatMenu.hidden) return;
+            chatMenu.hidden = true;
+            menuBtn.setAttribute('aria-expanded', 'false');
+        }
+
+        function addDirectMenuItem(cls, label, onRun) {
+            const item = el('button', `svz-chat-menu-item ${cls || ''}`, { type: 'button' });
+            item.textContent = label;
+            item.addEventListener('click', e => {
+                e.stopPropagation();
+                closeMenu();
+                onRun?.(api);
+            });
+            chatMenu.append(item);
+        }
 
         function addConfirmMenuItem(cls, label, confirmLabel, onConfirm) {
             const item = el('button', `svz-chat-menu-item ${cls || ''}`, { type: 'button' });
             item.textContent = label;
             let armed = false;
             let timer = 0;
-            item.addEventListener('click', () => {
+            item.addEventListener('click', e => {
+                e.stopPropagation();
                 if (!armed) {
                     armed = true;
                     item.textContent = confirmLabel;
@@ -150,13 +219,15 @@ export function openScreen(opts) {
                 armed = false;
                 item.textContent = label;
                 item.classList.remove('armed');
-                chatMenu.hidden = true;
-                menuBtn.setAttribute('aria-expanded', 'false');
+                closeMenu();
                 onConfirm?.(api);
             });
             chatMenu.append(item);
         }
 
+        if (opts.onCall) {
+            addDirectMenuItem('', '📞 Позвонить', opts.onCall);
+        }
         if (opts.onClearChat) {
             addConfirmMenuItem('', '🗑 Очистить переписку', '⚠ Нажми ещё раз для очистки', opts.onClearChat);
         }
@@ -173,11 +244,20 @@ export function openScreen(opts) {
         menuWrap.append(menuBtn, chatMenu);
         header.append(menuWrap);
     }
+    root.addEventListener('click', e => {
+        if (chatMenu && !chatMenu.hidden && menuWrapRef && !menuWrapRef.contains(e.target)) {
+            chatMenu.hidden = true;
+            menuBtnRef?.setAttribute('aria-expanded', 'false');
+        }
+    });
     if (opts.onCloseApp) {
         const closeAppBtn = button('svz-header-close', 'Закрыть Связь');
         closeAppBtn.addEventListener('click', () => opts.onCloseApp());
         header.append(closeAppBtn);
     }
+
+    const contactBanner = el('div', 'svz-contact-banner');
+    contactBanner.hidden = true;
 
     const fxLayer = el('div', 'svz-fx-layer', { 'aria-hidden': 'true' });
 
@@ -234,7 +314,10 @@ export function openScreen(opts) {
     recSendBtn.textContent = 'Отправить 🎤';
     recBar.append(recDot, recTimerEl, recTextInp, recCancelBtn, recSendBtn);
 
-    composer.append(preview, emojiPanel, recBar, row, file);
+    const lockedBar = el('div', 'svz-composer-locked');
+    lockedBar.hidden = true;
+
+    composer.append(preview, emojiPanel, recBar, row, lockedBar, file);
 
     const photoViewer = el('dialog', 'svz-photo-viewer', { 'aria-label': 'Фото' });
     const fullPhoto = el('img', 'svz-photo-full', { alt: 'Фото из переписки' });
@@ -245,7 +328,7 @@ export function openScreen(opts) {
 
     const body = el('div', 'svz-body');
     body.append(fxLayer, feed, jump);
-    root.append(deviceSlot, header, body, typing, choicesBar, composer, photoViewer);
+    root.append(deviceSlot, header, contactBanner, body, typing, choicesBar, composer, photoViewer);
     feed.append(empty);
 
     let customStatus = opts.subtitle ? String(opts.subtitle).trim() : null;
@@ -260,7 +343,7 @@ export function openScreen(opts) {
         if (!typing.hidden) typingText.textContent = meta.typingLabel;
         for (const r of displayed) {
             const read = r.element.querySelector('.svz-read');
-            if (read) read.textContent = meta.id === 'medieval' ? '✒' : '✓✓';
+            if (read) applyReadIndicator(read, meta.id, read.dataset.readState || 'unread', false);
         }
         if (themeUpdateSeq) updatePresence(meta.id);
     }
@@ -470,11 +553,18 @@ export function openScreen(opts) {
     function voiceControls(view, bubble) {
         const { state, url, unsaved } = view.voice;
         const frame = el('div', 'svz-voice-frame');
-        const transcriptBtn = button('svz-voice-transcript-btn', 'Показать расшифровку', 'Аа');
-        transcriptBtn.setAttribute('aria-expanded', 'false');
+        const transcriptBtn = button('svz-voice-transcript-btn', 'Показать/скрыть расшифровку аудио', 'Аа');
+        const hasTranscriptText = Boolean(String(view.text || '').trim()) && String(view.text || '').trim() !== 'Голосовое сообщение';
+        const showInitially = Boolean(String(view.text || '').trim());
+        transcriptBtn.setAttribute('aria-expanded', String(showInitially));
+        transcriptBtn.classList.toggle('active', showInitially);
         const transcript = el('div', 'svz-voice-transcript');
-        transcript.hidden = true;
-        transcript.textContent = view.text;
+        transcript.hidden = !showInitially;
+        const trLbl = el('span', 'svz-voice-transcript-lbl');
+        trLbl.textContent = hasTranscriptText ? 'Расшифровка: ' : 'Аудио: ';
+        const trBody = el('span');
+        trBody.textContent = String(view.text || '').trim();
+        transcript.append(trLbl, trBody);
 
         const toggleTranscript = () => {
             transcript.hidden = !transcript.hidden;
@@ -670,10 +760,8 @@ export function openScreen(opts) {
         time.textContent = formatTime(view.ts);
         let retryOutgoing;
         if (view.isUser) {
-            const read = el('span', 'svz-read', { role: 'img', 'aria-label': 'Прочитано', title: 'Прочитано' });
-            const curTheme = safeThemeId(opts.themeId);
-            read.textContent = curTheme === 'medieval' ? '✒' : '✓✓';
-            read.hidden = true;
+            const read = el('span', 'svz-read', { role: 'img' });
+            applyReadIndicator(read, safeThemeId(opts.themeId), 'unread', false);
             time.append(read);
             if (opts.onRetryOutgoing) {
                 retryOutgoing = button('svz-retry-send', 'Повторить отправку', 'Повторить отправку');
@@ -805,6 +893,10 @@ export function openScreen(opts) {
         row.element.classList.toggle('svz-msg--pending', state === 'pending');
         row.element.classList.toggle('svz-msg--failed', state === 'failed');
         if (row.retryOutgoing) row.retryOutgoing.hidden = state !== 'failed';
+        const read = row.element.querySelector('.svz-read');
+        if (read && read.dataset.readState !== 'read') {
+            applyReadIndicator(read, safeThemeId(opts.themeId), state === 'pending' ? 'pending' : 'unread', false);
+        }
         if (changed && root.isConnected) keepFeedPosition();
     }
 
@@ -824,7 +916,7 @@ export function openScreen(opts) {
 
     function setRead(id, on) {
         const read = byId.get(String(id))?.element.querySelector('.svz-read');
-        if (read) read.hidden = !on;
+        if (read) applyReadIndicator(read, safeThemeId(opts.themeId), on ? 'read' : 'unread', Boolean(on));
     }
 
     function setReplyPlaying(playing) {
@@ -865,9 +957,10 @@ export function openScreen(opts) {
     });
     sendBtn.addEventListener('click', submit);
 
-    // Запись голосового сообщения (через MediaRecorder или текстовую расшифровку как запасной вариант)
+    // Запись голосового сообщения (через MediaRecorder + авто-расшифровка SpeechRecognition или ввод текста)
     let recorder = null;
     let recStream = null;
+    let recRecognition = null;
     let recChunks = [];
     let recInterval = null;
     let recStartAt = 0;
@@ -875,6 +968,10 @@ export function openScreen(opts) {
     function stopRecorder(cancel = false) {
         clearInterval(recInterval);
         recInterval = null;
+        if (recRecognition) {
+            try { recRecognition.stop(); } catch { /* ignore */ }
+            recRecognition = null;
+        }
         if (recorder && recorder.state !== 'inactive') {
             try { recorder.stop(); } catch { /* ignore */ }
         }
@@ -901,6 +998,31 @@ export function openScreen(opts) {
             const sec = Math.floor((Date.now() - recStartAt) / 1000);
             recTimerEl.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
         }, 500);
+        try {
+            const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+            if (SR) {
+                const sr = new SR();
+                sr.lang = 'ru-RU';
+                sr.continuous = true;
+                sr.interimResults = true;
+                let finalTranscript = '';
+                sr.onresult = ev => {
+                    let interim = '';
+                    for (let i = ev.resultIndex; i < ev.results.length; i += 1) {
+                        const chunk = ev.results[i][0]?.transcript || '';
+                        if (ev.results[i].isFinal) finalTranscript += chunk + ' ';
+                        else interim += chunk;
+                    }
+                    const full = (finalTranscript + interim).trim();
+                    if (full) recTextInp.value = full;
+                };
+                sr.onerror = () => {};
+                sr.start();
+                recRecognition = sr;
+            }
+        } catch {
+            // распознавание опционально
+        }
         try {
             if (navigator.mediaDevices?.getUserMedia && globalThis.MediaRecorder) {
                 recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -986,6 +1108,12 @@ export function openScreen(opts) {
             emojiPanel.hidden = true;
             return;
         }
+        if (chatMenu && !chatMenu.hidden) {
+            e.stopPropagation();
+            chatMenu.hidden = true;
+            menuBtnRef?.setAttribute('aria-expanded', 'false');
+            return;
+        }
         if (!embedded) {
             e.stopPropagation();
             close();
@@ -1056,15 +1184,56 @@ export function openScreen(opts) {
         updatePresence();
     }
 
+    function setContactBanner(banner) {
+        contactBanner.replaceChildren();
+        if (!banner || !banner.text) {
+            contactBanner.hidden = true;
+            contactBanner.removeAttribute('data-tone');
+            keepFeedPosition();
+            return;
+        }
+        contactBanner.hidden = false;
+        contactBanner.dataset.tone = banner.tone || 'info';
+        const txt = el('span', 'svz-contact-banner-text');
+        txt.textContent = String(banner.text);
+        contactBanner.append(txt);
+        if (banner.actionLabel && banner.onAction) {
+            const act = el('button', 'svz-contact-banner-btn', { type: 'button' });
+            act.textContent = banner.actionLabel;
+            act.addEventListener('click', () => banner.onAction?.(api));
+            contactBanner.append(act);
+        }
+        keepFeedPosition();
+    }
+
+    function setInputLocked(reason) {
+        const msg = String(reason || '').trim();
+        if (!msg) {
+            lockedBar.hidden = true;
+            lockedBar.textContent = '';
+            row.hidden = !recBar.hidden;
+            return;
+        }
+        stopRecorder(true);
+        choicesBar.hidden = true;
+        row.hidden = true;
+        lockedBar.textContent = msg;
+        lockedBar.hidden = false;
+        keepFeedPosition();
+    }
+
     const hasMessage = id => byId.has(String(id));
     const api = {
         el: root, addMessage, hasMessage, syncMessages, removeMessage, clearMessages,
         setState, setRead, setReplyPlaying, setTyping, setRetry,
-        setChoices, setStatus, showRelToast, scrollToEnd, close, setMood, signal: lifetime.signal, isOpen: () => !closed,
+        setChoices, setStatus, setContactBanner, setInputLocked, showRelToast, scrollToEnd, close, setMood,
+        signal: lifetime.signal, isOpen: () => !closed,
     };
     current = api;
     for (const view of opts.views ?? []) addMessage(view, view.state);
     if (opts.choices?.length) setChoices(opts.choices);
+    if (opts.contactBanner) setContactBanner(opts.contactBanner);
+    if (opts.inputLockedReason) setInputLocked(opts.inputLockedReason);
     themeUpdateSeq = true;
     applyThemeDetails(safeThemeId(opts.themeId));
     try {

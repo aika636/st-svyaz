@@ -202,6 +202,40 @@ export function playUiSound(themeId = 'telegram', kind = 'incoming', enabled = t
             }
             return;
         }
+        if (kind === 'call_accept') {
+            tone(c, 520, 0, 0.05, 'sine', 0.045, 780);
+            tone(c, 880, 0.05, 0.07, 'sine', 0.045);
+            return;
+        }
+        if (kind === 'call_end') {
+            tone(c, 620, 0, 0.09, 'sine', 0.05, 420);
+            tone(c, 360, 0.095, 0.14, 'triangle', 0.05, 240);
+            return;
+        }
+        if (kind === 'call_busy') {
+            for (let i = 0; i < 3; i += 1) {
+                tone(c, 425, i * 0.24, 0.12, 'sine', 0.055);
+            }
+            return;
+        }
+        if (kind === 'call_no_answer') {
+            for (let i = 0; i < 3; i += 1) {
+                tone(c, 425, i * 0.34, 0.16, 'sine', 0.05, 360);
+            }
+            return;
+        }
+        if (kind === 'task_done') {
+            tone(c, 523.25, 0, 0.11, 'sine', 0.045);
+            tone(c, 659.25, 0.07, 0.12, 'sine', 0.045);
+            tone(c, 783.99, 0.14, 0.18, 'sine', 0.045);
+            return;
+        }
+        if (kind === 'death') {
+            tone(c, 92.5, 0, 0.65, 'sawtooth', 0.045, 58);
+            tone(c, 130.8, 0.04, 0.65, 'triangle', 0.055, 82);
+            noiseBurst(c, 0.02, 0.35, 0.03, 'lowpass', 420, 1.0);
+            return;
+        }
         if (kind === 'open') {
             if (themeId === 'cyberpunk') {
                 tone(c, 480, 0, 0.07, 'sawtooth', 0.03, 960);
@@ -230,4 +264,110 @@ export function playUiSound(themeId = 'telegram', kind = 'incoming', enabled = t
     } catch {
         // звук необязателен
     }
+}
+
+export function startRingtone(themeId = 'telegram', enabled = true) {
+    if (!enabled) return () => {};
+    let stopped = false;
+    let timer = 0;
+
+    function pulse() {
+        if (stopped) return;
+        const c = ctx();
+        if (!c) return;
+        try {
+            switch (themeId) {
+            case 'cyberpunk':
+                tone(c, 880, 0, 0.11, 'sawtooth', 0.035, 1320);
+                tone(c, 1320, 0.14, 0.12, 'sine', 0.045);
+                tone(c, 1760, 0.32, 0.14, 'sine', 0.04);
+                break;
+            case 'f2f':
+                tone(c, 784, 0, 0.18, 'triangle', 0.05);
+                tone(c, 784, 0.24, 0.18, 'triangle', 0.05);
+                break;
+            case 'duskwood':
+                tone(c, 587, 0, 0.12, 'triangle', 0.045, 740);
+                tone(c, 988, 0.15, 0.18, 'sine', 0.045);
+                break;
+            case 'metro':
+                noiseBurst(c, 0, 0.09, 0.045, 'bandpass', 1500, 1.4);
+                tone(c, 1100, 0.07, 0.16, 'square', 0.025);
+                tone(c, 1100, 0.30, 0.16, 'square', 0.025);
+                break;
+            case 'bunker':
+                tone(c, 740, 0, 0.14, 'square', 0.032);
+                tone(c, 520, 0.18, 0.16, 'square', 0.03);
+                break;
+            case 'silenthill':
+                noiseBurst(c, 0, 0.18, 0.04, 'bandpass', 1000, 2.0);
+                tone(c, 220, 0.05, 0.34, 'sine', 0.045);
+                tone(c, 233, 0.05, 0.34, 'sine', 0.035);
+                break;
+            case 'medieval':
+                tone(c, 440, 0, 0.22, 'triangle', 0.05);
+                tone(c, 659.25, 0.18, 0.28, 'triangle', 0.045);
+                break;
+            case 'mystic':
+                tone(c, 523.25, 0, 0.24, 'sine', 0.04);
+                tone(c, 783.99, 0.12, 0.26, 'sine', 0.04);
+                tone(c, 1046.5, 0.26, 0.3, 'sine', 0.035);
+                break;
+            case 'novella':
+                tone(c, 659.25, 0, 0.18, 'sine', 0.045);
+                tone(c, 880, 0.14, 0.2, 'sine', 0.045);
+                tone(c, 1174.66, 0.28, 0.26, 'sine', 0.035);
+                break;
+            default:
+                tone(c, 523.25, 0, 0.16, 'sine', 0.05);
+                tone(c, 659.25, 0.18, 0.16, 'sine', 0.05);
+                tone(c, 783.99, 0.36, 0.22, 'sine', 0.045);
+                break;
+            }
+        } catch {
+            // звук необязателен
+        }
+    }
+
+    pulse();
+    timer = setInterval(pulse, 2100);
+    return () => {
+        if (stopped) return;
+        stopped = true;
+        clearInterval(timer);
+    };
+}
+
+/** Реалистичные исходящие длинные гудки («ту-у-у… ту-у-у…») с лёгкой окраской темы. */
+export function startRingback(themeId = 'telegram', enabled = true) {
+    if (!enabled) return () => {};
+    let stopped = false;
+    let timer = 0;
+
+    function beep() {
+        if (stopped) return;
+        const c = ctx();
+        if (!c) return;
+        try {
+            if (themeId === 'metro' || themeId === 'silenthill') {
+                noiseBurst(c, 0, 0.95, 0.018, 'bandpass', 1200, 1.8);
+                tone(c, 425, 0.02, 0.92, 'sine', 0.042);
+            } else if (themeId === 'cyberpunk' || themeId === 'duskwood') {
+                tone(c, 425, 0, 0.92, 'triangle', 0.036);
+                tone(c, 850, 0, 0.12, 'sine', 0.018);
+            } else {
+                tone(c, 425, 0, 0.95, 'sine', 0.045);
+            }
+        } catch {
+            // звук необязателен
+        }
+    }
+
+    beep();
+    timer = setInterval(beep, 2400);
+    return () => {
+        if (stopped) return;
+        stopped = true;
+        clearInterval(timer);
+    };
 }

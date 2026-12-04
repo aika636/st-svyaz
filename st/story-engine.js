@@ -4,14 +4,34 @@ import {
     buildStoryStartPrompt, buildNpcReplyPrompt, buildStoryEventPrompt,
     parseStoryPacket, applyStoryPacket, appendUserNpcMessage, genreMeta,
     deleteNpcMessage, clearNpcMessages, removeNpc,
+    createCheckpoint, restoreCheckpoint, toggleTask,
 } from '../core/story.js';
+import {
+    BUILTIN_SCENARIOS, normalizeScenario, buildStoryFromScenario, importScenarioJson,
+} from '../core/scenarios.js';
 import { getCtx, getSettings, log, warn } from './ctx.js';
 import { generateReply } from './generate.js';
 import { openConversation } from './chatstore.js';
 
 const STORAGE_PREFIX = 'svz_story_v1:';
+const SCENARIOS_KEY = 'svz_custom_scenarios_v1';
 const listeners = new Set();
 const busyChars = new Set();
+const busyListeners = new Set();
+
+function setStoryBusy(avatar, busy) {
+    if (!avatar) return;
+    if (busy) busyChars.add(avatar);
+    else busyChars.delete(avatar);
+    for (const fn of busyListeners) {
+        try { fn(avatar, busy); } catch { /* ignore */ }
+    }
+}
+
+export function onStoryBusyChanged(fn) {
+    busyListeners.add(fn);
+    return () => busyListeners.delete(fn);
+}
 
 function storageKey(avatar) {
     return `${STORAGE_PREFIX}${avatar}`;
@@ -116,11 +136,11 @@ function appendStrictJsonHint(prompt, hint) {
         : m));
 }
 
-export async function startCharacterStory(character, { genre = 'horror', sourceMode = 'fresh', customHook = '' } = {}) {
+export async function startCharacterStory(character, { genre = 'horror', sourceMode = 'fresh', customHook = '', lethalMode = true } = {}) {
     if (!character?.avatar) throw new Error('Персонаж не выбран');
     const avatar = character.avatar;
     if (busyChars.has(avatar)) throw new Error('Мастер уже готовит сюжет…');
-    busyChars.add(avatar);
+    setStoryBusy(avatar, true);
     try {
         const ctx = getCtx();
         const mainViews = await mainViewsFor(character);
@@ -151,49 +171,61 @@ export async function startCharacterStory(character, { genre = 'horror', sourceM
         const base = emptyStory(avatar, character.name);
         base.mode = 'story';
         base.genre = g.id;
-        const { story, npc, added } = applyStoryPacket(base, packet, { markUnread: true });
-        saveStory(story);
+        base.lethalMode = lethalMode !== false;
+        const { story: initialStory, npc, added, taskCompleted } = applyStoryPacket(base, packet, { markUnread: true });
+        const story = saveStory(createCheckpoint(initialStory, `Глава ${initialStory.chapter} · Старт истории`));
         log('сюжет запущен:', story.title, 'НПС:', npc.name);
-        return { story, npc, added };
+        return { story, npc, added, taskCompleted, packet };
     } finally {
-        busyChars.delete(avatar);
+        setStoryBusy(avatar, false);
     }
 }
 
-export async function sendNpcMessage(character, npcId, text, { forward = null, onDelivered } = {}) {
+export async function sendNpcMessage(character, npcId, text, { forward = null, voice = null, onDelivered } = {}) {
     if (!character?.avatar) return null;
     const avatar = character.avatar;
     const clean = String(text || '').trim();
-    if (!clean && !forward?.text) return null;
+    if (!clean && !forward?.text && !voice) return null;
+
+    const initialStory = getStory(avatar, character.name);
+    if (initialStory.playerDead) throw new Error('Ваш персонаж погиб. Начните с последнего чекпоинта или заново.');
+    const initialNpc = initialStory.npcs.find(n => n.id === npcId);
+    if (!initialNpc) throw new Error('Контакт не найден в сюжете.');
+    if (initialNpc.state === 'blocked') throw new Error(initialNpc.stateReason || `${initialNpc.name} заблокировал(а) вас.`);
+    if (initialNpc.state === 'dead') throw new Error(initialNpc.stateReason || `${initialNpc.name} больше не выйдет на связь.`);
 
     const ctx = getCtx();
     const userName = String(ctx?.name1 || 'Игрок').trim() || 'Игрок';
-    const step1 = appendUserNpcMessage(getStory(avatar, character.name), npcId, userName, clean, forward);
+    const preCheckpoint = initialStory.checkpoints?.length
+        ? initialStory
+        : createCheckpoint(initialStory, `Глава ${initialStory.chapter} · ${initialStory.chapterTitle || initialStory.title}`);
+    const step1 = appendUserNpcMessage(preCheckpoint, npcId, userName, clean, forward, voice);
     saveStory(step1.story);
     onDelivered?.(step1);
 
     if (busyChars.has(avatar)) return null;
-    busyChars.add(avatar);
+    setStoryBusy(avatar, true);
     try {
         const mainViews = await mainViewsFor(character);
         const digest = buildCharacterDigest(ctx, character, mainViews);
         const curStory = getStory(avatar, character.name);
+        const prevChapter = curStory.chapter;
         const npc = curStory.npcs.find(n => n.id === npcId);
         if (!npc) return null;
 
         const prompt = buildNpcReplyPrompt(curStory, npc, digest, clean, forward);
         let raw = await callStoryModel(prompt, character, digest.userName);
         let packet = parseStoryPacket(raw, npc.name);
-        if (!packet.messages.length) {
+        if (!packet.messages.length && !packet.noReply && !packet.playerDead) {
             warn('ответ НПС попытка 1 не разобран, повторяю…', String(raw || '').slice(0, 300));
             const retryPrompt = appendStrictJsonHint(
                 prompt,
-                'ВАЖНО: верни ТОЛЬКО валидный JSON с полями new_clues, messages, choices без лишнего текста.',
+                'ВАЖНО: верни ТОЛЬКО валидный JSON с полями new_clues, messages (или no_reply=true), choices без лишнего текста.',
             );
             raw = await callStoryModel(retryPrompt, character, digest.userName, 3200);
             packet = parseStoryPacket(raw, npc.name);
         }
-        if (!packet.messages.length) {
+        if (!packet.messages.length && !packet.noReply && !packet.playerDead) {
             warn('сырой ответ НПС не разобран:', String(raw || '').slice(0, 600));
             throw new Error('НПС прислал пустой или обрезанный ответ. Попробуйте отправить ещё раз.');
         }
@@ -203,13 +235,17 @@ export async function sendNpcMessage(character, npcId, text, { forward = null, o
             markUnread: false,
             activeNpcId: npcId,
         });
-        saveStory(result.story);
-        return result;
+        let finalStory = result.story;
+        if (!finalStory.playerDead && finalStory.chapter > prevChapter) {
+            finalStory = createCheckpoint(finalStory, `Глава ${finalStory.chapter} · ${finalStory.chapterTitle || 'Новый этап'}`);
+        }
+        finalStory = saveStory(finalStory);
+        return { ...result, story: finalStory, packet, noReply: Boolean(packet.noReply) };
     } catch (e) {
         warn('ответ НПС не удался:', e);
         throw e;
     } finally {
-        busyChars.delete(avatar);
+        setStoryBusy(avatar, false);
     }
 }
 
@@ -217,40 +253,160 @@ export async function triggerStoryNpcEvent(character, { reason = 'mid_chat', act
     if (!character?.avatar) return null;
     const avatar = character.avatar;
     const curStory = getStory(avatar, character.name);
-    if (curStory.mode !== 'story') return null;
+    if (curStory.mode !== 'story' || curStory.playerDead) return null;
     if (busyChars.has(avatar)) return null;
 
-    busyChars.add(avatar);
+    setStoryBusy(avatar, true);
     try {
         const ctx = getCtx();
         const mainViews = await mainViewsFor(character);
         const digest = buildCharacterDigest(ctx, character, mainViews);
+        const prevChapter = curStory.chapter;
         const prompt = buildStoryEventPrompt(curStory, digest, reason);
         let raw = await callStoryModel(prompt, character, digest.userName);
         let packet = parseStoryPacket(raw, curStory.npcs[0]?.name || 'Участник');
-        if (!packet.messages.length) {
+        if (!packet.messages.length && !packet.noReply && !packet.playerDead) {
             warn('событие НПС попытка 1 без сообщений, повторяю…', String(raw || '').slice(0, 300));
             const retryPrompt = appendStrictJsonHint(
                 prompt,
-                'ВАЖНО: верни ТОЛЬКО валидный JSON с непустым массивом "messages" (1–3 реплики от 1-го лица) и "npc".',
+                'ВАЖНО: верни ТОЛЬКО валидный JSON с непустым массивом "messages" (1–4 реплики от 1-го лица) и "npc".',
             );
             raw = await callStoryModel(retryPrompt, character, digest.userName, 3200);
             packet = parseStoryPacket(raw, curStory.npcs[0]?.name || 'Участник');
         }
-        if (!packet.messages.length) {
+        if (!packet.messages.length && !packet.noReply && !packet.playerDead) {
             warn('событие НПС вернуло пустые сообщения — пропускаю шаг.');
             return null;
         }
-        const result = applyStoryPacket(getStory(avatar, character.name), packet, {
+        const checkpointed = createCheckpoint(getStory(avatar, character.name), `Глава ${prevChapter} · Перед поворотом`);
+        const result = applyStoryPacket(checkpointed, packet, {
             markUnread: true,
             activeNpcId,
         });
-        saveStory(result.story);
-        return result;
+        let finalStory = result.story;
+        if (!finalStory.playerDead && finalStory.chapter > prevChapter) {
+            finalStory = createCheckpoint(finalStory, `Глава ${finalStory.chapter} · ${finalStory.chapterTitle || 'Новый этап'}`);
+        }
+        finalStory = saveStory(finalStory);
+        return { ...result, story: finalStory, packet };
     } catch (e) {
         warn('событие НПС не сработало:', e);
         return null;
     } finally {
-        busyChars.delete(avatar);
+        setStoryBusy(avatar, false);
     }
+}
+
+export function saveStoryCheckpoint(avatar, label = '', charName = '') {
+    return updateStory(avatar, st => createCheckpoint(st, label), charName);
+}
+
+export function restoreStoryCheckpoint(avatar, checkpointId = null, charName = '') {
+    const cur = getStory(avatar, charName);
+    const restored = restoreCheckpoint(cur, checkpointId);
+    if (!restored) return null;
+    return saveStory(restored);
+}
+
+export function toggleStoryTask(avatar, taskId, charName = '') {
+    return updateStory(avatar, st => toggleTask(st, taskId), charName);
+}
+
+export function appendNpcCallLog(avatar, npcId, transcriptText, charName = '') {
+    const clean = String(transcriptText || '').trim();
+    if (!clean) return null;
+    return updateStory(avatar, st => {
+        const next = normalizeStory(st, avatar, charName);
+        const npc = next.npcs.find(n => n.id === npcId);
+        if (!npc) return next;
+        const msg = {
+            id: `ncall_${Date.now().toString(36)}`,
+            isUser: false,
+            name: npc.name,
+            text: clean,
+            ts: Date.now(),
+        };
+        npc.messages.push(msg);
+        npc.lastIgnored = false;
+        npc.ignoredReason = '';
+        next.updatedAt = Date.now();
+        return next;
+    }, charName);
+}
+
+export function applyCallOutcomeToStory(avatar, npcId, packet, charName = '') {
+    if (!avatar || !packet) return null;
+    return updateStory(avatar, st => {
+        const next = normalizeStory(st, avatar, charName);
+        if (next.mode !== 'story') return next;
+        if (packet.hint) {
+            next.nextHint = packet.hint;
+            if (!next.clues.some(c => c.text.toLowerCase() === packet.hint.toLowerCase())) {
+                next.clues.push({ id: `clue_${Date.now().toString(36)}`, text: packet.hint });
+            }
+        }
+        const npc = npcId ? next.npcs.find(n => n.id === npcId) : null;
+        if (npc && packet.npcState) {
+            npc.state = packet.npcState;
+            if (npc.state === 'dead') npc.status = 'нет сигнала';
+            else if (npc.state === 'blocked') npc.status = 'в чёрном списке';
+        }
+        if (next.lethalMode && packet.playerDead) {
+            next.playerDead = true;
+            next.deathTitle = packet.deathTitle || 'ЗВОНОК ОБОРВАЛСЯ';
+            next.deathReason = packet.deathReason || packet.reply || 'Фатальная ошибка во время разговора.';
+        }
+        next.updatedAt = Date.now();
+        return next;
+    }, charName);
+}
+
+function readCustomScenarios() {
+    try {
+        const raw = localStorage.getItem(SCENARIOS_KEY);
+        const arr = raw ? JSON.parse(raw) : [];
+        return Array.isArray(arr) ? arr.map(s => normalizeScenario({ ...s, builtin: false })) : [];
+    } catch {
+        return [];
+    }
+}
+
+function writeCustomScenarios(list) {
+    try {
+        localStorage.setItem(SCENARIOS_KEY, JSON.stringify(list));
+    } catch { /* квота */ }
+}
+
+export function listScenarios() {
+    return [...readCustomScenarios(), ...BUILTIN_SCENARIOS];
+}
+
+export function saveCustomScenario(rawScenario) {
+    const sc = normalizeScenario({ ...rawScenario, builtin: false, updatedAt: Date.now() });
+    const list = readCustomScenarios();
+    const idx = list.findIndex(item => item.id === sc.id);
+    if (idx >= 0) list[idx] = sc;
+    else list.unshift(sc);
+    writeCustomScenarios(list);
+    return sc;
+}
+
+export function deleteCustomScenario(id) {
+    const next = readCustomScenarios().filter(item => item.id !== id);
+    writeCustomScenarios(next);
+    return next;
+}
+
+export function importCustomScenario(jsonText) {
+    const sc = importScenarioJson(jsonText);
+    return saveCustomScenario(sc);
+}
+
+export function startAuthoredScenario(character, scenario) {
+    if (!character?.avatar) throw new Error('Персонаж не выбран');
+    const story = buildStoryFromScenario(scenario, character.avatar, character.name);
+    const saved = saveStory(story);
+    const npc = saved.npcs[0] || null;
+    log('запущена авторская история:', saved.title, 'НПС:', saved.npcs.length);
+    return { story: saved, npc, added: npc?.messages || [] };
 }
