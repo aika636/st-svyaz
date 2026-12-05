@@ -1447,6 +1447,11 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
 .svz-photo-viewer { max-width: 100vw; max-height: 100dvh; margin: auto; }
 .svz-photo-full { display: block; max-width: 96vw; max-height: 92dvh; object-fit: contain; }
 .svz-photo-close { position: fixed; top: max(8px, env(safe-area-inset-top)); right: max(8px, env(safe-area-inset-right)); }
+.svz-screen[data-svz-thread="npc"] :is(.svz-photo-thumb, .svz-photo-close, .svz-retry-photo) {
+    min-width: 44px;
+    min-height: 44px;
+    max-width: 100%;
+}
 
 .svz-settings :is(.text_pole, .svz-reset-memory) { box-sizing: border-box; max-width: 100%; min-height: 44px; }
 .svz-settings .svz-reset-memory { display: block; }

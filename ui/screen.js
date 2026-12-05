@@ -3,7 +3,7 @@ import { EMOJI } from '../core/emoji.js';
 import { messageSeries } from '../core/series.js';
 import { colorScheme } from '../core/color.js';
 import { safeImageUrl } from '../core/image-path.js';
-import { sameMessageView } from '../core/message.js';
+import { photoUpdateView, sameMessageView } from '../core/message.js';
 import { decayMood } from '../core/mood.js';
 import { storedVoiceUrl } from '../core/voice.js';
 
@@ -120,6 +120,8 @@ export function openScreen(opts) {
     const root = el('div', `svz-screen${embedded ? ' svz-screen--embedded' : ''}`, embedded
         ? { 'aria-label': opts.name }
         : { role: 'dialog', 'aria-modal': 'true', 'aria-label': opts.name });
+    const isNpcThread = opts.thread?.kind === 'npc';
+    if (isNpcThread) root.dataset.svzThread = 'npc';
 
     if (!embedded) {
         if (opts.themeId) root.dataset.svzTheme = opts.themeId;
@@ -549,7 +551,8 @@ export function openScreen(opts) {
         }
         const status = el('span', 'svz-photo-status', { role: 'status' });
         const pending = view.photo.state === 'pending';
-        status.textContent = pending ? 'отправляет фото…' : 'Фото не загрузилось';
+        const failureText = isNpcThread ? 'Фото не получилось' : 'Фото не загрузилось';
+        status.textContent = pending ? 'отправляет фото…' : failureText;
         frame.append(status);
         if (!pending && opts.onRetryPhoto && view.photo.state === 'failed') {
             const retry = button('svz-retry-photo', 'Повторить отправку фото', 'Повторить');
@@ -990,14 +993,15 @@ export function openScreen(opts) {
         return row.element;
     }
 
-    function syncMessages(views, hiddenIds) {
+    function syncMessages(views, hiddenIds, { photosOnly = false } = {}) {
         const ordered = [];
-        for (const view of views) {
-            if (!hasMessage(view.id)) {
-                if (hiddenIds?.has(view.id)) continue;
-                addMessage(view, view.state);
+        for (const incoming of views) {
+            if (!hasMessage(incoming.id)) {
+                if (hiddenIds?.has(incoming.id)) continue;
+                addMessage(incoming, incoming.state);
             }
-            const row = byId.get(String(view.id));
+            const row = byId.get(String(incoming.id));
+            const view = photosOnly ? photoUpdateView(row.view, incoming) : incoming;
             const hasMediaState = view.voice || row.view.voice || view.photo || row.view.photo || view.canSpeak || row.view.canSpeak
                 || view.fileNames?.length || row.view.fileNames?.length;
             if (hasMediaState && !sameMessageView(row.view, view)) ordered.push(messageRow(view));

@@ -95,8 +95,13 @@ function closingTagIndex(tags, openingIndex) {
     return -1;
 }
 
-function splitParagraphs(text) {
+function mediaTags(text, photoOnly) {
     const tags = [...text.matchAll(MEDIA_TAG)];
+    return photoOnly ? tags.filter(tag => tag.groups.photo) : tags;
+}
+
+function splitParagraphs(text, photoOnly = false) {
+    const tags = mediaTags(text, photoOnly);
     const paired = [];
     for (let index = 0; index < tags.length; index += 1) {
         const opening = tags[index];
@@ -121,8 +126,7 @@ function splitParagraphs(text) {
 
 const NESTED_PHOTO = /[ \t]*<\s*photo\s*>[\s\S]*?<\s*\/\s*photo\s*>[ \t]*/gi;
 
-function splitMediaTags(paragraph, takeMedia, splitLines) {
-    const tags = [...paragraph.matchAll(MEDIA_TAG)];
+function splitMediaTags(paragraph, takeMedia, splitLines, tags = mediaTags(paragraph)) {
     const parts = [];
     let text = '';
     let start = 0;
@@ -164,6 +168,30 @@ function splitMediaTags(paragraph, takeMedia, splitLines) {
         text = '';
     }
     return [...parts, { text: joinAroundTag(text, paragraph.slice(start)) }];
+}
+
+export function photoParagraphs(text) {
+    return splitParagraphs(text.replace(/\r\n?/g, '\n'), true);
+}
+
+export function splitPhotoTag(text) {
+    const paragraphs = photoParagraphs(text);
+    let prompt;
+    let tagged = false;
+    const plain = paragraphs.map(paragraph => {
+        const tags = mediaTags(paragraph, true);
+        if (!tags.length) return paragraph;
+        tagged = true;
+        let available = !prompt;
+        const parts = splitMediaTags(paragraph, () => {
+            if (!available) return false;
+            available = false;
+            return true;
+        }, paragraphs.length === 1, tags);
+        prompt ??= parts.find(part => part.photo)?.photo;
+        return parts.reduce((before, part) => joinAroundTag(before, part.text ?? ''), '');
+    });
+    return { text: plain.join('\n\n'), prompt, tagged };
 }
 
 const isMedia = part => part.photo || part.voice;

@@ -39,7 +39,7 @@ python3 -m http.server 8765 --bind 127.0.0.1
 ## Дерево экрана
 
 ```text
-div.svz-screen [role=dialog] [data-svz-scheme=dark|light]
+div.svz-screen [role=dialog] [data-svz-scheme=dark|light] [data-svz-thread=npc у диалога НПС]
 ├─ ::before                         слой цвета темы над непрозрачной подложкой
 ├─ header.svz-header
 │  ├─ button.svz-back → span.svz-icon
@@ -55,7 +55,7 @@ div.svz-screen [role=dialog] [data-svz-scheme=dark|light]
 │  │     ├─ div.svz-bubble
 │  │     │  ├─ div.svz-fwd (если есть пересланное сообщение)
 │  │     │  ├─ button.svz-photo-thumb → img.svz-img (0…n у обычного сообщения)
-│  │     │  ├─ div.svz-photo-frame (у фото персонажа)
+│  │     │  ├─ div.svz-photo-frame (у фото персонажа и НПС)
 │  │     │  │  ├─ button.svz-photo-thumb → img.svz-img (готово)
 │  │     │  │  └─ span.svz-photo-status [role=status] и button.svz-retry-photo (при ошибке)
 │  │     │  ├─ div.svz-voice-frame (у голосового персонажа)

@@ -2,9 +2,9 @@ import { accountKey } from './account.js';
 
 const databases = new Map();
 
-function openDatabase(lane) {
+function openDatabase(name) {
     return new Promise((resolve, reject) => {
-        const request = indexedDB.open(accountKey(`svyaz-locks-${lane}`), 1);
+        const request = indexedDB.open(name, 1);
         request.onupgradeneeded = () => {
             request.result.createObjectStore('lock');
         };
@@ -37,13 +37,15 @@ function withTransactionLock(database, work) {
     });
 }
 
-export function withBrowserLock(name, lane, work, { ifAvailable = false, required = false } = {}) {
+export function withBrowserLock(name, lane, work, { ifAvailable = false, required = false, accountScoped = true } = {}) {
     const locks = globalThis.navigator?.locks;
-    if (locks) return locks.request(accountKey(name), { ifAvailable }, lock => lock ? work() : null);
+    if (locks) return locks.request(accountScoped ? accountKey(name) : name, { ifAvailable }, lock => lock ? work() : null);
     if (globalThis.indexedDB) {
         // Долгие запросы отдельно входят в очередь записи.
-        if (!databases.has(lane)) databases.set(lane, openDatabase(lane));
-        return databases.get(lane).then(database => withTransactionLock(database, work), () => required ? null : work());
+        const baseName = `svyaz-locks-${lane}`;
+        const databaseName = accountScoped ? accountKey(baseName) : baseName;
+        if (!databases.has(databaseName)) databases.set(databaseName, openDatabase(databaseName));
+        return databases.get(databaseName).then(database => withTransactionLock(database, work), () => required ? null : work());
     }
     if (required) return null;
     return work();

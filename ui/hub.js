@@ -6,7 +6,7 @@ import { createEmptyScenario, exportScenarioJson } from '../core/scenarios.js';
 import { RELATIONSHIP_PRESETS, relationshipStage } from '../core/relationships.js';
 import { getCtx, getSettings, onSettingsChanged, patchSettings, toast } from '../st/ctx.js';
 import {
-    getStory, saveStory, resetStory, removeStoryClue, markNpcRead,
+    getStory, updateStory, resetStory, removeStoryClue, markNpcRead,
     onStoryChanged, onStoryBusyChanged, startCharacterStory, isStoryBusy, removeStoryNpc,
     toggleStoryTask, saveStoryCheckpoint, restoreStoryCheckpoint,
     listScenarios, saveCustomScenario, deleteCustomScenario, importCustomScenario, startAuthoredScenario,
@@ -231,6 +231,24 @@ export async function openHub(opts = {}) {
         return '';
     }
 
+    async function openStoryCheckpoint(ch, checkpoint = null) {
+        const oldScreen = stageContent.querySelector('.svz-screen');
+        const thread = activeThread;
+        if (oldScreen) oldScreen.hidden = true;
+        try {
+            const restored = await restoreStoryCheckpoint(ch.avatar, checkpoint?.id, ch.name);
+            if (!restored || closed || hostAvatar !== ch.avatar || activeThread !== thread) return;
+            if (checkpoint) toast('info', `Откат к «${checkpoint.label}».`);
+            else toast('success', 'История восстановлена с последнего чекпоинта.');
+            const available = checkpoint ? null : restored.npcs.find(npc => npc.state !== 'dead' && npc.state !== 'blocked');
+            const target = available ?? restored.npcs[0];
+            if (target) openNpcDialog(ch, target.id);
+            else openMainDialog(ch.avatar);
+        } finally {
+            if (oldScreen) oldScreen.hidden = false;
+        }
+    }
+
     function renderDeathOverlay() {
         const ch = getHostChar();
         const st = ch ? getStory(ch.avatar, ch.name) : null;
@@ -253,22 +271,14 @@ export async function openHub(opts = {}) {
         if (st.checkpoints?.length) {
             const cpBtn = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
             cpBtn.textContent = '↺ Начать с последнего чекпоинта';
-            cpBtn.addEventListener('click', () => {
-                const restored = restoreStoryCheckpoint(ch.avatar, null, ch.name);
-                if (!restored) return;
-                toast('success', 'История восстановлена с последнего чекпоинта.');
-                renderDeathOverlay();
-                const targetNpc = restored.npcs.find(n => n.state !== 'dead' && n.state !== 'blocked') || restored.npcs[0];
-                if (targetNpc) openNpcDialog(ch, targetNpc.id);
-                else openMainDialog(ch.avatar);
-            });
+            cpBtn.addEventListener('click', () => void openStoryCheckpoint(ch));
             actions.append(cpBtn);
         }
 
         const restartBtn = el('button', 'svz-act-btn', { type: 'button' });
         restartBtn.textContent = '🎬 Начать сюжет заново';
-        restartBtn.addEventListener('click', () => {
-            resetStory(ch.avatar, ch.name);
+        restartBtn.addEventListener('click', async () => {
+            await resetStory(ch.avatar, ch.name);
             deathOverlay.hidden = true;
             openStorySetup();
         });
@@ -531,7 +541,7 @@ export async function openHub(opts = {}) {
                 const snipText = npc.lastIgnored && npc.ignoredReason
                     ? `👁 ${npc.ignoredReason}`
                     : (lastMsg
-                        ? (lastMsg.text || (lastMsg.forward?.text ? `↪ ${lastMsg.forward.text}` : ''))
+                        ? (lastMsg.text || (lastMsg.forward?.text ? `↪ ${lastMsg.forward.text}` : '') || (lastMsg.photo ? 'Фото' : ''))
                         : (npc.bio || 'Новый контакт в сюжете'));
                 const isDeadOrBlocked = npc.state === 'dead' || npc.state === 'blocked';
                 list.append(buildThreadCard({
@@ -546,8 +556,8 @@ export async function openHub(opts = {}) {
                     online: !isDeadOrBlocked && npc.willingness !== 'reluctant',
                     active: activeThread?.kind === 'npc' && activeThread.npcId === npc.id && setupPane.hidden,
                     onClick: () => openNpcDialog(ch, npc.id),
-                    onDelete: () => {
-                        removeStoryNpc(ch.avatar, npc.id);
+                    onDelete: async () => {
+                        await removeStoryNpc(ch.avatar, npc.id);
                         if (activeThread?.kind === 'npc' && activeThread.npcId === npc.id) openMainDialog(ch.avatar);
                     },
                 }));
@@ -710,7 +720,7 @@ export async function openHub(opts = {}) {
                 delBtn.textContent = '×';
                 let armed = false;
                 let timer = 0;
-                delBtn.addEventListener('click', () => {
+                delBtn.addEventListener('click', async () => {
                     if (!armed) {
                         armed = true;
                         delBtn.textContent = '?';
@@ -718,7 +728,7 @@ export async function openHub(opts = {}) {
                         return;
                     }
                     clearTimeout(timer);
-                    removeStoryNpc(ch.avatar, npc.id);
+                    await removeStoryNpc(ch.avatar, npc.id);
                     if (activeThread?.kind === 'npc' && activeThread.npcId === npc.id) openMainDialog(ch.avatar);
                 });
                 row.append(openBtn, callNpcBtn, delBtn);
@@ -756,8 +766,8 @@ export async function openHub(opts = {}) {
         cpTitle.textContent = `Чекпоинты (${st.checkpoints?.length || 0}/5)`;
         const cpSaveBtn = el('button', 'svz-mode-chip', { type: 'button' });
         cpSaveBtn.textContent = '💾 Сохранить';
-        cpSaveBtn.addEventListener('click', () => {
-            saveStoryCheckpoint(ch.avatar, `Глава ${st.chapter} · Ручное сохранение`, ch.name);
+        cpSaveBtn.addEventListener('click', async () => {
+            await saveStoryCheckpoint(ch.avatar, `Глава ${st.chapter} · Ручное сохранение`, ch.name);
             toast('success', 'Чекпоинт сохранён.');
         });
         cpHeadRow.append(cpTitle, cpSaveBtn);
@@ -773,15 +783,7 @@ export async function openHub(opts = {}) {
                 lbl.textContent = `${cp.label} (${formatTime(cp.ts)})`;
                 const restBtn = el('button', 'svz-mode-chip', { type: 'button' });
                 restBtn.textContent = '↺ Откатить';
-                restBtn.addEventListener('click', () => {
-                    const res = restoreStoryCheckpoint(ch.avatar, cp.id, ch.name);
-                    if (res) {
-                        toast('info', `Откат к «${cp.label}».`);
-                        const first = res.npcs[0];
-                        if (first) openNpcDialog(ch, first.id);
-                        else openMainDialog(ch.avatar);
-                    }
-                });
+                restBtn.addEventListener('click', () => void openStoryCheckpoint(ch, cp));
                 row.append(lbl, restBtn);
                 cpCard.append(row);
             }
@@ -797,7 +799,7 @@ export async function openHub(opts = {}) {
         const lethalChk = el('input', '', { type: 'checkbox' });
         lethalChk.checked = Boolean(st.lethalMode);
         lethalChk.addEventListener('change', () => {
-            saveStory({ ...getStory(ch.avatar, ch.name), lethalMode: lethalChk.checked });
+            void updateStory(ch.avatar, { lethalMode: lethalChk.checked }, ch.name);
         });
         const lethalSpan = el('span');
         lethalSpan.textContent = '💀 Реалистичные последствия (блокировки и риск гибели)';
@@ -807,7 +809,7 @@ export async function openHub(opts = {}) {
         const autoChk = el('input', '', { type: 'checkbox' });
         autoChk.checked = st.autoNpcEvents;
         autoChk.addEventListener('change', () => {
-            saveStory({ ...getStory(ch.avatar, ch.name), autoNpcEvents: autoChk.checked });
+            void updateStory(ch.avatar, { autoNpcEvents: autoChk.checked }, ch.name);
         });
         const autoTxt = el('span');
         autoTxt.textContent = 'НПС пишут по ходу чата и при тишине';
@@ -819,11 +821,11 @@ export async function openHub(opts = {}) {
         const minInp = el('input', 'svz-mini-num', { type: 'number', min: '1', max: '180' });
         minInp.value = String(st.autoNpcSilenceMin);
         minInp.addEventListener('change', () => {
-            saveStory({ ...getStory(ch.avatar, ch.name), autoNpcSilenceMin: Number(minInp.value) || 5 });
+            void updateStory(ch.avatar, { autoNpcSilenceMin: Number(minInp.value) || 5 }, ch.name);
         });
         minRow.append(minLbl, minInp);
         const choicesToggle = replyChoicesToggle(st.suggestReplies, suggestReplies => {
-            saveStory({ ...getStory(ch.avatar, ch.name), suggestReplies });
+            void updateStory(ch.avatar, { suggestReplies }, ch.name);
         });
         autoInner.append(lethalLbl, choicesToggle, autoLbl, minRow);
         autoDetails.append(autoInner);
@@ -853,8 +855,8 @@ export async function openHub(opts = {}) {
 
         const rstBtn = el('button', 'svz-act-btn svz-act-btn--danger', { type: 'button' });
         rstBtn.textContent = 'Завершить сюжет';
-        rstBtn.addEventListener('click', () => {
-            resetStory(ch.avatar, ch.name);
+        rstBtn.addEventListener('click', async () => {
+            await resetStory(ch.avatar, ch.name);
             openMainDialog(ch.avatar);
         });
         btns.append(evBtn);
@@ -1239,7 +1241,7 @@ export async function openHub(opts = {}) {
         const saveAndRunBtn = el('button', 'svz-stage-cta', { type: 'button' });
         saveAndRunBtn.textContent = '▶ Сохранить и играть';
 
-        const commitScenario = (andRun) => {
+        const commitScenario = async (andRun) => {
             if (!String(sc.title || '').trim()) {
                 toast('warning', 'Укажи название истории.');
                 return;
@@ -1253,7 +1255,8 @@ export async function openHub(opts = {}) {
             toast('success', `История «${saved.title}» сохранена.`);
             if (andRun) {
                 if (setupAutoTheme && saved.theme) patchSettings({ uiTheme: saved.theme });
-                const res = startAuthoredScenario(ch, saved);
+                const res = await startAuthoredScenario(ch, saved);
+                if (closed || hostAvatar !== ch.avatar) return;
                 setupPane.hidden = true;
                 if (res.npc) openNpcDialog(ch, res.npc.id);
                 else openMainDialog(ch.avatar);
@@ -1312,8 +1315,8 @@ export async function openHub(opts = {}) {
             p.textContent = `Обычная свободная переписка один на один с ${ch.name} без побочных НПС и глав.`;
             const goNorm = el('button', 'svz-stage-cta svz-setup-go', { type: 'button' });
             goNorm.textContent = '💬 Переключить в обычный чат';
-            goNorm.addEventListener('click', () => {
-                resetStory(ch.avatar, ch.name);
+            goNorm.addEventListener('click', async () => {
+                await resetStory(ch.avatar, ch.name);
                 setupPane.hidden = true;
                 openMainDialog(ch.avatar);
             });
@@ -1406,9 +1409,10 @@ export async function openHub(opts = {}) {
                 const acts = el('div', 'svz-scenario-actions');
                 const playBtn = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
                 playBtn.textContent = '▶ Играть';
-                playBtn.addEventListener('click', () => {
+                playBtn.addEventListener('click', async () => {
                     if (setupAutoTheme && sc.theme) patchSettings({ uiTheme: sc.theme });
-                    const res = startAuthoredScenario(ch, sc);
+                    const res = await startAuthoredScenario(ch, sc);
+                    if (closed || hostAvatar !== ch.avatar) return;
                     setupPane.hidden = true;
                     if (res.npc) {
                         showStoryNotification({

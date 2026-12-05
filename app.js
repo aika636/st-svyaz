@@ -4,10 +4,10 @@ import { lastUnreadOutgoing, readUpTo } from './core/read.js';
 import { parseReplyParts, replySchedule } from './core/reply.js';
 import { parseMainStoryReply } from './core/story.js';
 import { photoAttemptActive, PHOTO_ATTEMPT_MS } from './core/character-photo.js';
+import { generatedPhotoUrl } from './core/image-path.js';
 import { voiceAttemptActive, voiceConfig, VOICE_ATTEMPT_MS } from './core/voice.js';
 import { validAvatar } from './core/settings.js';
 import { hasBrowserActivity, withBrowserActivity, withOutgoingActivity, withReplyLock } from './st/browser-lock.js';
-import { accountKey } from './st/account.js';
 import { newMessageId, openConversation, uploadImage } from './st/chatstore.js';
 import { SVYAZ_CHAT_WARNING } from './st/chat-guard.js';
 import { activeSvyazChat, isOpenInTavern, getCtx, getSettings, toast, fail, log, voiceSettingsCurrent } from './st/ctx.js';
@@ -15,7 +15,7 @@ import { generateReply, ReplyError } from './st/generate.js';
 import { scheduleMemory } from './st/memory.js';
 import { replyMood, updateMoodForReply, reconcileConversation } from './st/mood.js';
 import { preparePhotos } from './st/photos.js';
-import { completePhoto, currentPhotoPromptStyle, isPhotoRunning, photoLimitFor, reservePhoto } from './st/character-photos.js';
+import { completePhoto, currentPhotoPromptStyle, isPhotoRunning, mediaChannel, photoLimitFor, reservePhoto } from './st/character-photos.js';
 import { completeVoice, isVoiceRunningHere, localVoiceRecovery, localVoiceUrl, speakMessage, uploadUserVoice,
     voiceAvailable, VoiceError, withVoiceJob } from './st/voice.js';
 import { finishReply, isPlayingReply, playReply } from './ui/reply-playback.js';
@@ -29,7 +29,7 @@ import { decideCallPickup } from './core/call.js';
 import { speakCallLine, requestCallTurn } from './st/call-engine.js';
 import {
     getStory, updateStory, onStoryChanged, sendNpcMessage, triggerStoryNpcEvent,
-    deleteStoryNpcMessage, clearStoryNpcMessages, removeStoryNpc,
+    deleteStoryNpcMessage, clearStoryNpcMessages, removeStoryNpc, retryStoryNpcPhoto,
     appendNpcCallLog, applyCallOutcomeToStory,
 } from './st/story-engine.js';
 import { recordInteraction, relationshipPromptHint } from './st/relationships.js';
@@ -42,12 +42,6 @@ const IDENTITY_MACROS = /{{(?:char|user|group|groupNotMuted|charIfNotGroup)}}|<(
 let conversationOpenRequest = 0;
 let visibleConversation;
 let pendingNpcForward = null;
-let mediaUpdates;
-
-function mediaChannel() {
-    if (globalThis.window && globalThis.BroadcastChannel) mediaUpdates ??= new BroadcastChannel(accountKey('svyaz-media'));
-    return mediaUpdates;
-}
 
 function screenFor(conv) {
     if (visibleConversation?.key === conv.key) return visibleConversation.screen;
@@ -454,17 +448,19 @@ async function replyOnce(job, history, target) {
     const fullCharText = bubbles.map(b => b.text).filter(Boolean).join(' ');
     const relRes = recordInteraction(conv.avatar, fullCharText, false);
     if (relRes?.label) screen.showRelToast?.(relRes.label);
-    maybeScheduleMidChatNpcEvent(job.character);
+    void maybeScheduleMidChatNpcEvent(job.character);
 }
 
 let midChatNpcTimer = 0;
-function maybeScheduleMidChatNpcEvent(character) {
+async function maybeScheduleMidChatNpcEvent(character) {
     if (!character?.avatar) return;
     const st = getStory(character.avatar, character.name);
     if (st.mode !== 'story' || !st.autoNpcEvents) return;
-    const nextCount = (st.mainTurnCounter || 0) + 1;
-    updateStory(character.avatar, { mainTurnCounter: nextCount }, character.name);
-    if (nextCount % 2 !== 0) return;
+    const updated = await updateStory(character.avatar, current => {
+        if (current.restorationId !== st.restorationId || !current.autoNpcEvents) return null;
+        return { ...current, mainTurnCounter: current.mainTurnCounter + 1 };
+    }, character.name);
+    if (!updated || updated.mainTurnCounter % 2 !== 0) return;
     clearTimeout(midChatNpcTimer);
     midChatNpcTimer = setTimeout(() => {
         void fireStoryEvent(character, 'mid_chat');
@@ -777,6 +773,49 @@ function activeNpcThread(avatar) {
     }
 }
 
+function npcMessageView(message) {
+    if (!message.photo) return message;
+    const { url, ...photo } = message.photo;
+    if (photo.state !== 'ready') return displayView({ ...message, photo });
+    const image = generatedPhotoUrl(url, location.origin);
+    photo.state = image ? 'done' : 'failed';
+    return { ...message, photo, images: image ? [image] : [] };
+}
+
+function watchNpcPhotos(screen, character, npcId, initialStory) {
+    let timer;
+    function refresh(story, includeNewMessages = false) {
+        if (story.avatar !== character.avatar) return;
+        clearTimeout(timer);
+        const npc = story.npcs.find(contact => contact.id === npcId);
+        const messages = (npc?.messages || []).filter(message => includeNewMessages || screen.hasMessage(message.id));
+        screen.syncMessages(messages.map(npcMessageView), undefined, { photosOnly: true });
+        const now = Date.now();
+        const expiresAt = messages.reduce((earliest, { id, photo }) => {
+            if (isPhotoRunning(id) || !photoAttemptActive(photo, now)) return earliest;
+            return Math.min(earliest, photo.startedAt + PHOTO_ATTEMPT_MS);
+        }, Infinity);
+        if (expiresAt - now <= MAX_TIMER_DELAY_MS) {
+            timer = setTimeout(() => refresh(getStory(character.avatar, character.name)), expiresAt - now);
+        }
+    }
+
+    const unsubscribe = onStoryChanged(refresh);
+    mediaChannel()?.addEventListener('message', ({ data }) => {
+        if (data?.npcPhotoAvatar !== character.avatar || data.npcId !== npcId) return;
+        const story = getStory(character.avatar, character.name);
+        const npc = story.npcs.find(contact => contact.id === npcId);
+        const canReply = npc && npc.state !== 'dead' && npc.state !== 'blocked';
+        screen.setChoicesEnabled(storyReplyChoicesEnabled(story) && Boolean(canReply), npc?.messages.at(-1) ?? null);
+        refresh(story, true);
+    }, { signal: screen.signal });
+    screen.signal.addEventListener('abort', () => {
+        unsubscribe();
+        clearTimeout(timer);
+    }, { once: true });
+    refresh(initialStory);
+}
+
 async function deliverNpcBurst(scr, added, character, npcId) {
     const s = getSettings();
     for (let i = 0; i < added.length; i += 1) {
@@ -788,9 +827,11 @@ async function deliverNpcBurst(scr, added, character, npcId) {
         }
         const thread = activeNpcThread(character.avatar);
         if (thread?.npcId !== npcId || thread.screen !== scr) return;
-        const message = added[i];
+        const npc = getStory(character.avatar, character.name).npcs.find(contact => contact.id === npcId);
+        const message = npc?.messages.find(entry => entry.id === added[i].id);
+        if (!message) continue;
         if (scr.hasMessage(message.id)) continue;
-        scr.addMessage(message);
+        scr.addMessage(npcMessageView(message));
         playUiSound(s.uiTheme, 'incoming', s.uiSounds);
     }
 }
@@ -823,11 +864,13 @@ async function startPhoneCall({ ch, npc = null, direction = 'outgoing', openingL
 
     async function speakPacket(overlay, packet) {
         if (!overlay.isOpen() || !packet?.reply) return;
+        const updatedStory = await applyCallOutcomeToStory(ch.avatar, npc?.id || null, packet, ch.name, {
+            privateReply: npc?.knowsMainChat,
+            restorationId: storySnap.restorationId,
+        });
+        if (!updatedStory || !overlay.isOpen()) return;
         callHistory.push({ from: 'bot', text: packet.reply });
         overlay.addLine('bot', packet.reply, 'tts');
-        const updatedStory = applyCallOutcomeToStory(ch.avatar, npc?.id || null, packet, ch.name, {
-            privateReply: npc?.knowsMainChat,
-        });
 
         currentSpeech?.stop?.();
         overlay.setSpeaker('bot');
@@ -846,8 +889,7 @@ async function startPhoneCall({ ch, npc = null, direction = 'outgoing', openingL
         overlay.setStatus('На связи');
 
         if (packet.choices?.length) overlay.setChoices(packet.choices);
-        const curStory = updatedStory || getStory(ch.avatar, ch.name);
-        if (curStory?.playerDead) {
+        if (updatedStory.playerDead) {
             playUiSound(getSettings().uiTheme, 'death', getSettings().uiSounds);
             await sleepMs(900);
             overlay.close(true);
@@ -929,13 +971,17 @@ async function startPhoneCall({ ch, npc = null, direction = 'outgoing', openingL
             const logText = `📞 Звонок (${duration || '0:01'})\n${lines.join('\n')}`;
 
             if (npc) {
-                appendNpcCallLog(ch.avatar, npc.id, logText, ch.name);
+                const saved = await appendNpcCallLog(ch.avatar, npc.id, logText, ch.name, {
+                    restorationId: storySnap.restorationId,
+                });
+                if (!saved) return;
                 const active = activeNpcThread(ch.avatar);
-                if (active?.npcId === npc.id) {
-                    const updatedNpc = getStory(ch.avatar, ch.name).npcs.find(n => n.id === npc.id);
-                    const lastMsg = updatedNpc?.messages?.at(-1);
-                    if (lastMsg) active.screen.addMessage(lastMsg);
-                }
+                if (active?.npcId !== npc.id) return;
+                const current = getStory(ch.avatar, ch.name);
+                if (current.restorationId !== saved.restorationId) return;
+                const log = saved.npcs.find(contact => contact.id === npc.id)?.messages.at(-1);
+                const message = current.npcs.find(contact => contact.id === npc.id)?.messages.find(entry => entry.id === log?.id);
+                if (message) active.screen.addMessage(message);
             } else if (visibleConversation?.avatar === ch.avatar) {
                 const conv = visibleConversation.conversation;
                 const scr = visibleConversation.screen;
@@ -1002,7 +1048,8 @@ async function fireStoryEvent(character, reason = 'mid_chat') {
     if (res.story?.playerDead) playUiSound(s.uiTheme, 'death', s.uiSounds);
 
     if (res.added?.length) {
-        const lastText = res.added.at(-1)?.text || 'Новое сообщение';
+        const lastMessage = res.added.at(-1);
+        const lastText = lastMessage.text || (lastMessage.photo ? 'Фото' : 'Новое сообщение');
         const currentThread = activeNpcThread(character.avatar);
         if (currentThread?.npcId === res.npc.id) {
             await deliverNpcBurst(currentThread.screen, res.added, character, res.npc.id);
@@ -1086,7 +1133,7 @@ function openNpcConversation(ch, npcId) {
         roleBadge: npc.role || '',
         avatarColor: npc.color,
         subtitle: npc.status || 'в сети',
-        views: npc.messages,
+        views: npc.messages.map(npcMessageView),
         choicesEnabled: storyReplyChoicesEnabled(story),
         savedChoiceMessage: npc.messages.at(-1) ?? null,
         contactBanner: initialMeta.banner,
@@ -1096,26 +1143,32 @@ function openNpcConversation(ch, npcId) {
         onCloseApp: hub?.isOpen() ? () => hub.close() : undefined,
         enterSends: () => getSettings().enterSends,
         onCall: () => void startPhoneCall({ ch, npc: getStory(ch.avatar, ch.name).npcs.find(n => n.id === npcId) || npc, direction: 'outgoing' }),
+        onRetryPhoto: async id => {
+            if (!await retryStoryNpcPhoto(ch, npcId, id)) {
+                toast('info', 'Фото недоступно для повтора или исчерпан лимит на сегодня.');
+            }
+        },
         onForward: view => handleForwardMessage({
             ch, view, sourceKind: 'npc', sourceNpcId: npcId, sourceName: npc.name, sourceRole: npc.role,
         }),
-        onDeleteMessage: (view, scr) => {
-            deleteStoryNpcMessage(ch.avatar, npcId, view.id);
+        onDeleteMessage: async (view, scr) => {
+            await deleteStoryNpcMessage(ch.avatar, npcId, view.id);
             scr.removeMessage(view.id);
         },
-        onClearChat: scr => {
-            clearStoryNpcMessages(ch.avatar, npcId);
+        onClearChat: async scr => {
+            await clearStoryNpcMessages(ch.avatar, npcId);
             scr.clearMessages();
             toast('info', `Переписка с ${npc.name} очищена.`);
         },
-        onDeleteContact: () => {
-            removeStoryNpc(ch.avatar, npcId);
+        onDeleteContact: async () => {
+            await removeStoryNpc(ch.avatar, npcId);
             toast('info', `${npc.name} удалён(а) из контактов.`);
             hub?.openMainDialog(ch.avatar);
         },
         onSend: (draft, scr) => handleNpcSend(draft.voice?.text || draft.text, scr, draft.forward || null, draft.voice || null),
     });
     watchReplyChoices(screen, ch, npcId);
+    watchNpcPhotos(screen, ch, npcId, story);
 
     for (const m of npc.messages) {
         if (m.isUser) screen.setRead(m.id, true);

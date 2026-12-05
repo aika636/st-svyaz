@@ -10,13 +10,18 @@ import {
     BUILTIN_SCENARIOS, normalizeScenario, buildStoryFromScenario, importScenarioJson,
 } from '../core/scenarios.js';
 import { dayKey } from '../core/time.js';
+import { npcPhotoUsage, photoAttemptActive } from '../core/character-photo.js';
+import { generatedPhotoUrl } from '../core/image-path.js';
 import { getCtx, getSettings, log, proactiveSettingsKey, refreshProactiveSettings, warn } from './ctx.js';
 import { generateReply } from './generate.js';
-import { openConversation } from './chatstore.js';
+import { newMessageId, openConversation, withNpcPhotoSlot } from './chatstore.js';
 import { withReplyLock } from './browser-lock.js';
 import { fileIsOpenInTavern } from './chat-guard.js';
+import { currentPhotoPromptStyle, generateNpcPhoto, mediaChannel, npcPhotoLimitFor, reservePhoto } from './character-photos.js';
+import { getStory, storyStorageKey, withStoryLock } from './story-storage.js';
 
-const STORAGE_PREFIX = 'svz_story_v1:';
+export { getStory } from './story-storage.js';
+
 const SCENARIOS_KEY = 'svz_custom_scenarios_v1';
 const listeners = new Set();
 const busyChars = new Set();
@@ -36,25 +41,16 @@ export function onStoryBusyChanged(fn) {
     return () => busyListeners.delete(fn);
 }
 
-function storageKey(avatar) {
-    return `${STORAGE_PREFIX}${avatar}`;
-}
-
-export function getStory(avatar, charName = '') {
-    if (!avatar) return emptyStory('', charName);
-    try {
-        const raw = localStorage.getItem(storageKey(avatar));
-        return raw ? normalizeStory(JSON.parse(raw), avatar, charName) : emptyStory(avatar, charName);
-    } catch {
-        return emptyStory(avatar, charName);
-    }
-}
-
-export function saveStory(story) {
+function writeStory(story, previous) {
     if (!story?.avatar) return story;
     const clean = normalizeStory(story, story.avatar, story.charName);
+    const now = Date.now();
+    // У старых историй готовое фото могло храниться только в самом сообщении.
+    const previousPhotos = npcPhotoUsage({ npcs: previous.npcs }, now);
+    const spent = new Map([...previousPhotos, ...npcPhotoUsage(clean, now)]);
+    clean.npcPhotoSpend = [...spent.values()];
     try {
-        localStorage.setItem(storageKey(clean.avatar), JSON.stringify(clean));
+        localStorage.setItem(storyStorageKey(clean.avatar), JSON.stringify(clean));
     } catch { /* квота localStorage */ }
     for (const fn of listeners) {
         try { fn(clean); } catch { /* не ломаем подписчиков */ }
@@ -62,14 +58,22 @@ export function saveStory(story) {
     return clean;
 }
 
-export function updateStory(avatar, updater, charName = '') {
-    const cur = getStory(avatar, charName);
-    const next = typeof updater === 'function' ? updater(cur) : { ...cur, ...updater };
-    return saveStory(next);
+export function saveStory(story) {
+    return updateStory(story.avatar, previous => ({
+        ...story, npcPhotoSpend: [...previous.npcPhotoSpend, ...(story.npcPhotoSpend ?? [])],
+    }), story.charName);
+}
+
+export function updateStory(avatar, updater, charName = '', lockOptions) {
+    return withStoryLock(avatar, () => {
+        const cur = getStory(avatar, charName);
+        const next = typeof updater === 'function' ? updater(cur) : { ...cur, ...updater };
+        return writeStory(next, cur);
+    }, lockOptions);
 }
 
 export function resetStory(avatar, charName = '') {
-    const fresh = emptyStory(avatar, charName);
+    const fresh = { ...emptyStory(avatar, charName), restorationId: newMessageId() };
     return saveStory(fresh);
 }
 
@@ -140,12 +144,184 @@ function appendStrictJsonHint(prompt, hint) {
         : m));
 }
 
+async function withNpcPhotoQuota(character, useSlot, ownPhotoId) {
+    try {
+        if (!globalThis.navigator?.locks && !globalThis.indexedDB) return false;
+        if (!await npcPhotoLimitFor()) return false;
+        return await withNpcPhotoSlot(character, ownPhotoId, useSlot);
+    } catch {
+        return false;
+    }
+}
+
+async function npcPhotoStyle(character) {
+    return await withNpcPhotoQuota(character, () =>
+        withStoryLock(character.avatar, currentPhotoPromptStyle, { required: true })) || undefined;
+}
+
+function findNpcPhoto(story, target) {
+    if (story.mode !== 'story' || story.restorationId !== target.restorationId) return null;
+    const npc = story.npcs.find(contact => contact.id === target.npcId);
+    const message = npc?.messages.find(entry => entry.id === target.id);
+    if (!message?.photo || message.photo.attemptId !== target.attemptId) return null;
+    return { story, npc, message };
+}
+
+function announceNpcPhoto(avatar, npcId) {
+    mediaChannel()?.postMessage({ npcPhotoAvatar: avatar, npcId });
+}
+
+function npcPhotoTarget(story, npcId, message) {
+    return { npcId, id: message.id, restorationId: story.restorationId, attemptId: message.photo.attemptId };
+}
+
+async function runNpcPhoto(character, target, prompt, releasePhoto) {
+    const { avatar, name } = character;
+    let url;
+    try {
+        try {
+            url = await generateNpcPhoto(prompt, authorize);
+        } catch {
+            log('генерация фото НПС завершилась ошибкой');
+        }
+        await updateStory(avatar, finish, name, { required: true });
+        announceNpcPhoto(avatar, target.npcId);
+    } finally {
+        releasePhoto();
+    }
+
+    function finish(story) {
+        const current = findNpcPhoto(story, target);
+        if (current?.message.photo.state !== 'pending') return null;
+        const ready = url && !npcMessageBlockReason(story, current.npc);
+        const photo = current.message.photo;
+        photo.state = ready ? 'ready' : 'failed';
+        photo.url = ready ? url : '';
+        if (ready) photo.generatedAt = Date.now();
+        return story;
+    }
+
+    async function authorize(invokeImagine) {
+        let imageRequest;
+        await withNpcPhotoQuota(character, () => withStoryLock(avatar, () => {
+            imageRequest = Promise.resolve(invokeImagine(debit));
+            void imageRequest.catch(() => {});
+            announceNpcPhoto(avatar, target.npcId);
+            return true;
+        }, { required: true }), target.id);
+        return imageRequest;
+
+        function debit() {
+            const story = getStory(avatar, name);
+            const current = findNpcPhoto(story, target);
+            if (!maySendPhoto(current)) return false;
+            const chargedAt = Date.now();
+            current.message.photo.startedAt = chargedAt;
+            current.message.photo.chargedAt = chargedAt;
+            story.npcPhotoSpend.push({ attemptId: target.attemptId, chargedAt });
+            writeStory(story, story);
+
+            // Сверяем запись синхронно перед вызовом ST и под той же блокировкой, что и откат.
+            const latestStory = getStory(avatar, name);
+            const latest = findNpcPhoto(latestStory, target);
+            const recorded = latestStory.npcPhotoSpend.some(entry => entry.attemptId === target.attemptId && entry.chargedAt === chargedAt);
+            if (recorded && maySendPhoto(latest) && latest.message.photo.chargedAt === chargedAt) return true;
+            if (recorded) {
+                latestStory.npcPhotoSpend = latestStory.npcPhotoSpend.filter(entry => entry.attemptId !== target.attemptId);
+                writeStory(latestStory, latestStory);
+            }
+            return false;
+        }
+    }
+}
+
+function maySendPhoto(current) {
+    return current?.message.photo.state === 'pending' && !npcMessageBlockReason(current.story, current.npc);
+}
+
+async function queueNpcPhoto(character, story, npcId, message) {
+    const releasePhoto = await reservePhoto(message.id);
+    if (!releasePhoto) return;
+    await runNpcPhoto(character, npcPhotoTarget(story, npcId, message), message.photo.prompt, releasePhoto);
+}
+
+export async function retryStoryNpcPhoto(character, npcId, id) {
+    const story = getStory(character.avatar, character.name);
+    const npc = story.npcs.find(contact => contact.id === npcId);
+    const message = npc?.messages.find(entry => entry.id === id);
+    if (!message?.photo || npcMessageBlockReason(story, npc)) return false;
+    const previous = npcPhotoTarget(story, npcId, message);
+    const releasePhoto = await reservePhoto(id);
+    if (!releasePhoto) return false;
+    let started = false;
+    try {
+        return await withNpcPhotoQuota(character, () => withStoryLock(character.avatar, () => {
+            const story = getStory(character.avatar, character.name);
+            const current = findNpcPhoto(story, previous);
+            if (!current || npcMessageBlockReason(current.story, current.npc)) return false;
+            const photo = current.message.photo;
+            if (photoAttemptActive(photo)) return false;
+            if (photo.state === 'ready' && generatedPhotoUrl(photo.url, location.origin)) return false;
+            current.message.photo = { prompt: photo.prompt, state: 'pending', startedAt: Date.now(), attemptId: newMessageId(), url: '' };
+            const target = npcPhotoTarget(story, npcId, current.message);
+            writeStory(story, story);
+            if (!findNpcPhoto(getStory(character.avatar, character.name), target)) return false;
+            announceNpcPhoto(story.avatar, npcId);
+            started = true;
+            void runNpcPhoto(character, target, photo.prompt, releasePhoto).catch(() => warn('не удалось обновить состояние фото НПС'));
+            return true;
+        }, { required: true }), id) || false;
+    } finally {
+        if (!started) releasePhoto();
+    }
+}
+
+function packetHasReply(packet) {
+    return packet.messages.length || packet.photoTagged || packet.noReply || packet.playerDead;
+}
+
+async function saveNpcPacket(character, packet, photoStyle, readCurrent, {
+    checkpointBefore, getActiveNpcId, ...options
+}) {
+    function commit(photoAttemptId) {
+        const current = readCurrent();
+        if (!current) return null;
+        const previous = current.story;
+        const base = checkpointBefore
+            ? createCheckpoint(previous, `Глава ${previous.chapter} · Перед поворотом`)
+            : previous;
+        const activeNpcId = getActiveNpcId?.() ?? options.activeNpcId;
+        const result = applyStoryPacket(base, packet, { ...options, activeNpcId, photoAttemptId });
+        let finalStory = result.story;
+        if (!finalStory.playerDead && finalStory.chapter > previous.chapter) {
+            finalStory = createCheckpoint(finalStory, `Глава ${finalStory.chapter} · ${finalStory.chapterTitle || 'Новый этап'}`);
+        }
+        finalStory = writeStory(finalStory, previous);
+        return { ...result, story: finalStory, packet };
+    }
+
+    if (photoStyle && packet.photo && !packet.noReply) {
+        const saved = await withNpcPhotoQuota(character, () =>
+            withStoryLock(character.avatar, () => commit(newMessageId()), { required: true }));
+        if (saved) {
+            const photo = saved.added.find(message => message.photo);
+            if (photo) {
+                announceNpcPhoto(character.avatar, saved.npc.id);
+                void queueNpcPhoto(character, saved.story, saved.npc.id, photo).catch(() => warn('не удалось обновить состояние фото НПС'));
+            }
+            return saved;
+        }
+    }
+    return withStoryLock(character.avatar, () => commit());
+}
+
 export async function startCharacterStory(character, {
     genre = 'horror', sourceMode = 'fresh', customHook = '', customEnding = '', lethalMode = true, suggestReplies = true,
 } = {}) {
     if (!character?.avatar) throw new Error('Персонаж не выбран');
     const avatar = character.avatar;
     if (busyChars.has(avatar)) throw new Error('Мастер уже готовит сюжет…');
+    const previousBranch = getStory(avatar, character.name).restorationId;
     setStoryBusy(avatar, true);
     try {
         const ctx = getCtx();
@@ -153,12 +329,14 @@ export async function startCharacterStory(character, {
         const g = genreMeta(genre);
 
         if (genre === 'normal') {
-            return saveStory({ ...emptyStory(avatar, character.name), mode: 'normal', genre: 'normal' });
+            return await saveStory({ ...emptyStory(avatar, character.name), genre: 'normal', restorationId: newMessageId() });
         }
 
         const ending = normalizeCustomEnding(customEnding);
         const prompt = buildStoryStartPrompt(digest, { genre, sourceMode, customHook, customEnding: ending, suggestReplies });
-        let raw = await callStoryModel(prompt, character, digest.userName);
+        const request = { onRequestStart: () => getStory(avatar, character.name).restorationId === previousBranch };
+        let raw = await callStoryModel(prompt, character, digest.userName, 0, request);
+        if (raw == null) return null;
         let packet = parseStoryPacket(raw, 'Неизвестный контакт');
         if (!packet.messages.length) {
             warn('сюжет попытка 1 не разобрана, повторяю…', String(raw || '').slice(0, 300));
@@ -166,7 +344,8 @@ export async function startCharacterStory(character, {
                 prompt,
                 'ВАЖНО: верни ТОЛЬКО валидный JSON с полями title, hook, npc, messages без лишнего текста.',
             );
-            raw = await callStoryModel(retryPrompt, character, digest.userName, 3200);
+            raw = await callStoryModel(retryPrompt, character, digest.userName, 3200, request);
+            if (raw == null) return null;
             packet = parseStoryPacket(raw, 'Неизвестный контакт');
         }
         if (!packet.messages.length) {
@@ -175,13 +354,19 @@ export async function startCharacterStory(character, {
         }
 
         const base = emptyStory(avatar, character.name);
+        base.restorationId = newMessageId();
         base.mode = 'story';
         base.genre = g.id;
         base.customEnding = ending;
         base.lethalMode = lethalMode !== false;
         base.suggestReplies = suggestReplies !== false;
         const { story: initialStory, npc, added, taskCompleted } = applyStoryPacket(base, packet, { markUnread: true });
-        const story = saveStory(createCheckpoint(initialStory, `Глава ${initialStory.chapter} · Старт истории`));
+        const story = await updateStory(avatar, previous => {
+            if (previous.restorationId !== previousBranch) return null;
+            return createCheckpoint({ ...initialStory, npcPhotoSpend: previous.npcPhotoSpend },
+                `Глава ${initialStory.chapter} · Старт истории`);
+        }, character.name);
+        if (!story) return null;
         log('сюжет запущен:', story.title, 'НПС:', npc.name);
         return { story, npc, added, taskCompleted, packet };
     } finally {
@@ -195,31 +380,35 @@ export async function sendNpcMessage(character, npcId, text, { forward = null, v
     const clean = String(text || '').trim();
     if (!clean && !forward?.text && !voice) return null;
 
-    const initialStory = getStory(avatar, character.name);
-    const initialNpc = initialStory.npcs.find(n => n.id === npcId);
-    const blockedReason = npcMessageBlockReason(initialStory, initialNpc);
-    if (blockedReason) throw new Error(blockedReason);
-
     const ctx = getCtx();
     const userName = String(ctx?.name1 || 'Игрок').trim() || 'Игрок';
-    const preCheckpoint = initialStory.checkpoints?.length
-        ? initialStory
-        : createCheckpoint(initialStory, `Глава ${initialStory.chapter} · ${initialStory.chapterTitle || initialStory.title}`);
-    const step1 = appendUserNpcMessage(preCheckpoint, npcId, userName, clean, forward, voice);
-    if (!step1.message) return null;
-    saveStory(step1.story);
+    const step1 = await withStoryLock(avatar, () => {
+        const initial = getStory(avatar, character.name);
+        const npc = initial.npcs.find(n => n.id === npcId);
+        const blockedReason = npcMessageBlockReason(initial, npc);
+        if (blockedReason) throw new Error(blockedReason);
+        const preCheckpoint = initial.checkpoints.length
+            ? initial
+            : createCheckpoint(initial, `Глава ${initial.chapter} · ${initial.chapterTitle || initial.title}`);
+        const sent = appendUserNpcMessage(preCheckpoint, npcId, userName, clean, forward, voice);
+        if (!sent.message) return null;
+        writeStory(sent.story, initial);
+        return { ...sent, knowsMainChat: npc.knowsMainChat };
+    });
+    if (!step1) return null;
     onDelivered?.(step1);
 
     if (busyChars.has(avatar)) return null;
     setStoryBusy(avatar, true);
     try {
-        const mainViews = initialNpc.knowsMainChat ? await mainViewsFor(character) : [];
+        const mainViews = step1.knowsMainChat ? await mainViewsFor(character) : [];
+        const photoStyle = await npcPhotoStyle(character);
         const pending = readPendingReply();
         if (!pending) return null;
         const { story: curStory, npc } = pending;
         const digest = buildCharacterDigest(ctx, character, mainViews);
 
-        const prompt = buildNpcReplyPrompt(curStory, npc, digest, clean, forward);
+        const prompt = buildNpcReplyPrompt(curStory, npc, digest, clean, forward, photoStyle);
         const privateReply = npc.knowsMainChat;
         const packetOptions = { allowMainChatGrant: false };
         const request = { onRequestStart: () => Boolean(readPendingReply(privateReply)) };
@@ -228,7 +417,7 @@ export async function sendNpcMessage(character, npcId, text, { forward = null, v
         let current = readPendingReply(privateReply);
         if (!current) return null;
         let packet = parseStoryPacket(raw, npc.name, packetOptions);
-        if (!packet.messages.length && !packet.noReply && !packet.playerDead) {
+        if (!packetHasReply(packet)) {
             warn('ответ НПС попытка 1 не разобран, повторяю…', String(raw || '').slice(0, 300));
             const retryPrompt = appendStrictJsonHint(
                 prompt,
@@ -240,23 +429,18 @@ export async function sendNpcMessage(character, npcId, text, { forward = null, v
             if (!current) return null;
             packet = parseStoryPacket(raw, npc.name, packetOptions);
         }
-        if (!packet.messages.length && !packet.noReply && !packet.playerDead) {
+        if (!packetHasReply(packet)) {
             warn('сырой ответ НПС не разобран:', String(raw || '').slice(0, 600));
             throw new Error('НПС прислал пустой или обрезанный ответ. Попробуйте отправить ещё раз.');
         }
         packet.npc.id = current.npc.id;
         packet.npc.name = current.npc.name;
-        const result = applyStoryPacket(current.story, packet, {
+        const result = await saveNpcPacket(character, packet, photoStyle, () => readPendingReply(privateReply), {
             markUnread: false,
             activeNpcId: npcId,
             privateReply,
         });
-        let finalStory = result.story;
-        if (!finalStory.playerDead && finalStory.chapter > current.story.chapter) {
-            finalStory = createCheckpoint(finalStory, `Глава ${finalStory.chapter} · ${finalStory.chapterTitle || 'Новый этап'}`);
-        }
-        finalStory = saveStory(finalStory);
-        return { ...result, story: finalStory, packet, noReply: Boolean(packet.noReply) };
+        return result && { ...result, noReply: Boolean(packet.noReply) };
     } catch (e) {
         warn('ответ НПС не удался:', e);
         throw e;
@@ -383,12 +567,12 @@ export async function triggerStoryNpcEvent(character, { reason = 'mid_chat', get
     async function generateEvent(curStory, conv, settings) {
         const ctx = getCtx();
         const digest = buildCharacterDigest(ctx, character);
-        const prevChapter = curStory.chapter;
-        const prompt = buildStoryEventPrompt(curStory, digest, reason);
+        const photoStyle = await npcPhotoStyle(character);
+        const prompt = buildStoryEventPrompt(curStory, digest, reason, photoStyle);
         let raw = await request(prompt);
         if (raw == null) return null;
         let packet = parseStoryPacket(raw, curStory.npcs[0]?.name || 'Участник');
-        if (!packet.messages.length && !packet.noReply && !packet.playerDead) {
+        if (!packetHasReply(packet)) {
             const retryPrompt = appendStrictJsonHint(
                 prompt,
                 'ВАЖНО: верни ТОЛЬКО валидный JSON с непустым массивом "messages" (1–4 реплики от 1-го лица) и "npc".',
@@ -397,23 +581,21 @@ export async function triggerStoryNpcEvent(character, { reason = 'mid_chat', get
             if (raw == null) return null;
             packet = parseStoryPacket(raw, curStory.npcs[0]?.name || 'Участник');
         }
-        if (!packet.messages.length && !packet.noReply && !packet.playerDead) {
+        if (!packetHasReply(packet)) {
             warn('событие НПС вернуло пустые сообщения — пропускаю шаг.');
             return null;
         }
-        const currentStory = getStory(avatar, character.name);
-        if (currentStory.playerDead) return null;
-        const checkpointed = createCheckpoint(currentStory, `Глава ${prevChapter} · Перед поворотом`);
-        const result = applyStoryPacket(checkpointed, packet, {
+        return saveNpcPacket(character, packet, photoStyle, readCurrent, {
+            checkpointBefore: true,
             markUnread: true,
-            activeNpcId: getActiveNpcId?.(),
+            getActiveNpcId,
         });
-        let finalStory = result.story;
-        if (!finalStory.playerDead && finalStory.chapter > prevChapter) {
-            finalStory = createCheckpoint(finalStory, `Глава ${finalStory.chapter} · ${finalStory.chapterTitle || 'Новый этап'}`);
+
+        function readCurrent() {
+            const story = getStory(avatar, character.name);
+            if (story.mode !== 'story' || story.playerDead || story.restorationId !== curStory.restorationId) return null;
+            return { story };
         }
-        finalStory = saveStory(finalStory);
-        return { ...result, story: finalStory, packet };
 
         async function request(messages, maxTokens, retry = false) {
             if (!conv) return callStoryModel(messages, character, digest.userName, maxTokens);
@@ -430,25 +612,26 @@ export function saveStoryCheckpoint(avatar, label = '', charName = '') {
 }
 
 export function restoreStoryCheckpoint(avatar, checkpointId = null, charName = '') {
-    const cur = getStory(avatar, charName);
-    const restored = restoreCheckpoint(cur, checkpointId);
-    if (!restored) return null;
-    return saveStory(restored);
+    return updateStory(avatar, current => {
+        const restored = restoreCheckpoint(current, checkpointId);
+        if (restored) restored.restorationId = newMessageId();
+        return restored;
+    }, charName);
 }
 
 export function toggleStoryTask(avatar, taskId, charName = '') {
     return updateStory(avatar, st => toggleTask(st, taskId), charName);
 }
 
-export function appendNpcCallLog(avatar, npcId, transcriptText, charName = '') {
+export function appendNpcCallLog(avatar, npcId, transcriptText, charName = '', { restorationId } = {}) {
     const clean = String(transcriptText || '').trim();
     if (!clean) return null;
-    return updateStory(avatar, st => {
-        const next = normalizeStory(st, avatar, charName);
-        const npc = next.npcs.find(n => n.id === npcId);
-        if (!npc) return next;
+    return updateStory(avatar, story => {
+        if (restorationId !== undefined && story.restorationId !== restorationId) return null;
+        const npc = story.npcs.find(n => n.id === npcId);
+        if (!npc) return null;
         const msg = {
-            id: `ncall_${Date.now().toString(36)}`,
+            id: `ncall_${newMessageId()}`,
             isUser: false,
             name: npc.name,
             text: clean,
@@ -457,14 +640,15 @@ export function appendNpcCallLog(avatar, npcId, transcriptText, charName = '') {
         npc.messages.push(msg);
         npc.lastIgnored = false;
         npc.ignoredReason = '';
-        next.updatedAt = Date.now();
-        return next;
+        story.updatedAt = msg.ts;
+        return story;
     }, charName);
 }
 
-export function applyCallOutcomeToStory(avatar, npcId, packet, charName = '', { privateReply = false } = {}) {
+export function applyCallOutcomeToStory(avatar, npcId, packet, charName = '', { privateReply = false, restorationId } = {}) {
     if (!avatar || !packet) return null;
     return updateStory(avatar, st => {
+        if (restorationId !== undefined && st.restorationId !== restorationId) return null;
         const next = normalizeStory(st, avatar, charName);
         if (next.mode !== 'story' || next.playerDead) return next;
         const npc = npcId ? next.npcs.find(n => n.id === npcId) : null;
@@ -532,10 +716,10 @@ export function importCustomScenario(jsonText) {
     return saveCustomScenario(sc);
 }
 
-export function startAuthoredScenario(character, scenario) {
+export async function startAuthoredScenario(character, scenario) {
     if (!character?.avatar) throw new Error('Персонаж не выбран');
     const story = buildStoryFromScenario(scenario, character.avatar, character.name);
-    const saved = saveStory(story);
+    const saved = await saveStory({ ...story, restorationId: newMessageId() });
     const npc = saved.npcs[0] || null;
     log('запущена авторская история:', saved.title, 'НПС:', saved.npcs.length);
     return { story: saved, npc, added: npc?.messages || [] };

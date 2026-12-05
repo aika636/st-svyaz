@@ -9,6 +9,12 @@ const NATURAL_PHOTO_MODELS = [
     /\b(?:seedream|ideogram|recraft|qwen-image|glm-image|cogview)\b/i,
 ];
 
+export const PHOTO_DESCRIPTION_RULES = {
+    'tags-danbooru': 'Пиши внутри тега английские теги в стиле Danbooru через запятую, без предложений. Например, <photo>1girl, smile, park, autumn, selfie</photo>',
+    natural: 'Пиши внутри тега 1–2 обычных предложения по-английски. Опиши, что в кадре, ракурс и свет, как для фото на телефон. Например, <photo>A phone selfie at eye level in a park, with soft afternoon light through the trees.</photo>',
+    tags: 'Пиши внутри тега короткие английские теги или фразы через запятую. Например, <photo>phone selfie, autumn park, soft afternoon light</photo>',
+};
+
 export function photoPromptStyle(source, model) {
     if (source === 'novel') return 'tags-danbooru';
     if (source === 'openai' || source === 'google') return 'natural';
@@ -58,4 +64,38 @@ export function hasPhotoSlot(messages, limit, activeIds, now = Date.now(), ownPh
         return dayKey(generatedAt) === today;
     }).length;
     return used < limit;
+}
+
+export function npcPhotoUsage(story, now) {
+    const today = dayKey(now);
+    const spent = new Map();
+    for (const entry of story.npcPhotoSpend ?? []) {
+        const spentAt = entry.chargedAt ?? entry.generatedAt;
+        const counts = Number.isFinite(spentAt) ? dayKey(spentAt) === today : now < entry.startedAt + PHOTO_RESERVE_MAX_MS;
+        if (counts) spent.set(entry.attemptId, entry);
+    }
+    for (const npc of story.npcs) {
+        for (const message of npc.messages) {
+            const photo = message.photo;
+            if (message.isUser || photo?.state !== 'ready') continue;
+            const attemptId = photo.attemptId || message.id;
+            const chargedAt = photo.chargedAt ?? photo.generatedAt ?? message.ts;
+            if (dayKey(chargedAt) === today && !spent.has(attemptId)) spent.set(attemptId, { attemptId, chargedAt });
+        }
+    }
+    return spent;
+}
+
+export function countNpcPhotos(story, now, ownPhotoId) {
+    const usage = npcPhotoUsage(story, now);
+    let used = usage.size;
+    for (const npc of story.npcs) {
+        for (const message of npc.messages) {
+            const photo = message.photo;
+            if (message.isUser || !photo || message.id === ownPhotoId) continue;
+            if (photo.state === 'pending' && !usage.has(photo.attemptId) && hasTimedPhotoAttempt(photo)
+                && now < photo.startedAt + PHOTO_RESERVE_MAX_MS) used += 1;
+        }
+    }
+    return used;
 }

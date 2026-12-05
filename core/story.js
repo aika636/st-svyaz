@@ -1,8 +1,9 @@
 // Чистая логика сюжетного режима для конкретного персонажа: жанры, состояние, НПС и промпты Мастера.
 
 import { countProactive } from './proactive.js';
-import { stripServiceBlocks } from './reply.js';
+import { photoParagraphs, splitPhotoTag, stripServiceBlocks } from './reply.js';
 import { normalizeReplyChoices, REPLY_CHOICES_RULE } from './reply-choices.js';
+import { PHOTO_DESCRIPTION_RULES } from './character-photo.js';
 
 const MINUTE_MS = 60_000;
 const MAX_MODEL_PACKET_LENGTH = 65_536;
@@ -146,6 +147,7 @@ export function emptyStory(avatar = '', charName = '') {
         genre: 'horror',
         scenarioId: '',
         restorationId: '',
+        npcPhotoSpend: [],
         title: '',
         hook: '',
         customEnding: '',
@@ -241,6 +243,14 @@ export function normalizeStory(raw, avatar = '', charName = '') {
         out[key] = readText(out[key]);
     }
     out.restorationId = readText(out.restorationId);
+    out.npcPhotoSpend = Array.isArray(out.npcPhotoSpend) ? out.npcPhotoSpend
+        .filter(entry => typeof entry?.attemptId === 'string' && entry.attemptId
+            && (Number.isFinite(entry.chargedAt ?? entry.generatedAt) || Number.isFinite(entry.startedAt)))
+        .map(entry => {
+            const chargedAt = entry.chargedAt ?? entry.generatedAt;
+            return Number.isFinite(chargedAt) ? { attemptId: entry.attemptId, chargedAt }
+                : { attemptId: entry.attemptId, startedAt: entry.startedAt };
+        }) : [];
     out.lethalMode = out.lethalMode !== false;
     out.playerDead = out.playerDead === true;
     out.chapter = Math.max(1, Math.min(999, Math.trunc(readNumber(out.chapter, base.chapter))));
@@ -267,6 +277,7 @@ export function normalizeStory(raw, avatar = '', charName = '') {
     out.npcs = Array.isArray(out.npcs)
         ? out.npcs.map((n, i) => normalizeNpc(n, i)).filter(Boolean)
         : [];
+    const { npcPhotoSpend, ...snapshotDefaults } = base;
     out.checkpoints = Array.isArray(out.checkpoints)
         ? out.checkpoints.filter(cp => isRecord(cp) && isRecord(cp.snapshot))
             .slice(0, MAX_CHECKPOINTS)
@@ -275,7 +286,7 @@ export function normalizeStory(raw, avatar = '', charName = '') {
                 label: readText(cp.label) || `Глава ${readNumber(cp.chapter, 1)}`,
                 chapter: Math.max(1, readNumber(cp.chapter, 1)),
                 ts: readNumber(cp.ts ?? cp.createdAt, Date.now()),
-                snapshot: { ...storyFields(cp.snapshot, base), checkpoints: [] },
+                snapshot: { ...storyFields(cp.snapshot, snapshotDefaults), checkpoints: [] },
             }))
         : [];
     out.mainTurnCounter = Math.max(0, Math.trunc(readNumber(out.mainTurnCounter, 0)));
@@ -286,6 +297,20 @@ export function normalizeStory(raw, avatar = '', charName = '') {
 function isCorruptRawJsonText(text) {
     const s = readText(text);
     return /"(?:title|hook|gm_notes|new_clues)"\s*:/.test(s) || (/^\s*\{/.test(s) && /"(?:npc|messages|choices)"\s*:/.test(s));
+}
+
+function normalizeNpcPhoto(raw) {
+    const prompt = readText(raw?.prompt);
+    if (!prompt || !['pending', 'ready', 'failed'].includes(raw.state)) return;
+    return {
+        prompt,
+        state: raw.state,
+        startedAt: readNumber(raw.startedAt, 0),
+        attemptId: readText(raw.attemptId),
+        url: raw.state === 'ready' ? readText(raw.url) : '',
+        ...(Number.isFinite(raw.chargedAt) && { chargedAt: raw.chargedAt }),
+        ...(Number.isFinite(raw.generatedAt) && { generatedAt: raw.generatedAt }),
+    };
 }
 
 function normalizeNpc(n, idx = 0) {
@@ -299,13 +324,15 @@ function normalizeNpc(n, idx = 0) {
     const messages = Array.isArray(n.messages) ? n.messages.map((message, index) => {
         const text = readText(message?.text);
         const forwarded = readText(message?.forward?.text);
-        if ((!text && !forwarded) || isCorruptRawJsonText(text)) return null;
+        const photo = message?.isUser !== true && normalizeNpcPhoto(message?.photo);
+        if ((!text && !forwarded && !photo) || isCorruptRawJsonText(text)) return null;
         storedChoices = message.choices;
         return {
             id: readText(message.id) || `nm_${index}_${Date.now()}`,
             isUser: message.isUser === true,
             name: readText(message.name) || (message.isUser ? 'Вы' : name),
             text,
+            ...(photo && { photo }),
             ...(forwarded && {
                 forward: {
                     from: readText(message.forward.from) || 'Контакт',
@@ -662,6 +689,15 @@ function storyReplyChoicesRule(enabled) {
     return enabled ? REPLY_CHOICES_RULE : 'Поле "choices" пропусти.';
 }
 
+function npcPhotoRule(style) {
+    if (!style || !Object.hasOwn(PHOTO_DESCRIPTION_RULES, style)) return '';
+    return [
+        'Живой НПС может изредка прислать фото, когда это уместно по сцене: показать улику, место или находку. Не больше одного тега <photo>…</photo> внутри реплики в массиве "messages" за ответ.',
+        PHOTO_DESCRIPTION_RULES[style],
+        'Если НПС попадает в кадр, опиши его внешность по досье и роли в этой истории. Не бери внешность из карточки главного персонажа. Не используй имена реальных людей и не добавляй текст в кадре.',
+    ].join('\n');
+}
+
 function customEndingGoal(value) {
     const ending = normalizeCustomEnding(value);
     if (!ending) return '';
@@ -693,16 +729,19 @@ export function buildStoryStartPrompt(digest, { genre, sourceMode = 'fresh', cus
     ];
 }
 
-function formatNpcMsgForPrompt(m, userName, npcName) {
+function formatNpcMsgForPrompt(m, userName, npcName, includePhoto = false) {
     const speaker = m.isUser ? userName : npcName;
     const fwd = m.forward?.text
         ? `[Переслано от ${m.forward.from}${m.forward.role ? ` (${m.forward.role})` : ''}: «${m.forward.text}»]\n`
         : '';
-    return `${speaker}: ${fwd}${m.text || ''}`.trim();
+    const photo = includePhoto && m.photo?.state === 'ready' ? `[фото: ${m.photo.prompt}]` : '';
+    return `${speaker}: ${fwd}${[m.text, photo].filter(Boolean).join(' ')}`.trim();
 }
 
-export function buildNpcReplyPrompt(story, npc, digest, userText, forward = null) {
-    const npcHistory = (npc.messages || []).slice(-16).map(m => formatNpcMsgForPrompt(m, digest.userName, npc.name)).join('\n');
+export function buildNpcReplyPrompt(story, npc, digest, userText, forward = null, photoStyle) {
+    const npcHistory = (npc.messages || []).slice(-16)
+        .filter(message => message.text || message.forward?.text || message.photo?.state === 'ready')
+        .map(message => formatNpcMsgForPrompt(message, digest.userName, npc.name, true)).join('\n');
     const clues = (story.clues || []).map(c => `- ${c.text}`).join('\n');
     const tasksText = (story.tasks || []).map(task => {
         const label = npc.knowsMainChat ? `${task.id}: ${task.text}` : task.text;
@@ -741,12 +780,13 @@ export function buildNpcReplyPrompt(story, npc, digest, userText, forward = null
     ].filter(Boolean).join('\n\n');
 
     return [
-        { role: 'system', content: `${NPC_REPLY_RULES}\n\n${storyReplyChoicesRule(story.suggestReplies !== false)}` },
+        { role: 'system', content: [NPC_REPLY_RULES, storyReplyChoicesRule(story.suggestReplies !== false),
+            npcPhotoRule(photoStyle)].filter(Boolean).join('\n\n') },
         { role: 'user', content: user },
     ];
 }
 
-export function buildStoryEventPrompt(story, digest, reason = 'mid_chat') {
+export function buildStoryEventPrompt(story, digest, reason = 'mid_chat', photoStyle) {
     const g = genreMeta(story.genre);
     const existingNpcs = (story.npcs || []).map(n => `- ${n.name} (id: ${n.id}, ${n.role}, статус: ${n.state}, настрой: ${n.willingness || 'normal'}${n.speechStyle ? `, стиль речи: ${n.speechStyle}` : ''}${n.bio ? `, ${n.bio}` : ''}${n.secret ? ` | тайна: ${n.secret}` : ''})`).join('\n');
     const clues = (story.clues || []).map(c => `- ${c.text}`).join('\n');
@@ -772,7 +812,8 @@ export function buildStoryEventPrompt(story, digest, reason = 'mid_chat') {
     ].filter(Boolean).join('\n\n');
 
     return [
-        { role: 'system', content: `${STORY_RULES}\n\n${storyReplyChoicesRule(story.suggestReplies !== false)}` },
+        { role: 'system', content: [STORY_RULES, storyReplyChoicesRule(story.suggestReplies !== false),
+            npcPhotoRule(photoStyle)].filter(Boolean).join('\n\n') },
         { role: 'user', content: user },
     ];
 }
@@ -785,13 +826,22 @@ export function parseStoryPacket(raw, fallbackNpcName = 'Контакт', { allo
     const rawId = (readText(npcRaw.id) || npcName).toLowerCase().replace(/[^a-zа-яё0-9_]+/gi, '_');
     let messages = [];
     if (!json && !looksLikeJson(text)) {
-        messages = text.split(/\n{2,}/);
+        messages = photoParagraphs(text);
     } else if (Array.isArray(json?.messages)) {
         messages = json.messages.map(message => typeof message === 'string' ? message : readText(message?.text));
     } else if (readText(json?.message)) {
         messages = [json.message];
     }
-    const cleanedMessages = messages.map(message => cleanNpcMessage(message, npcName)).filter(Boolean);
+    const cleanedMessages = [];
+    let photo;
+    let photoTagged = false;
+    for (const message of messages) {
+        const parsed = splitPhotoTag(message);
+        const clean = cleanNpcMessage(parsed.text, npcName);
+        if (parsed.tagged) photoTagged = true;
+        if (!photo && parsed.prompt) photo = { prompt: parsed.prompt, index: cleanedMessages.length, separate: !clean };
+        if (clean) cleanedMessages.push(clean);
+    }
 
     const secRaw = json?.secondary_npc;
     const secName = readText(secRaw?.name);
@@ -848,6 +898,8 @@ export function parseStoryPacket(raw, fallbackNpcName = 'Контакт', { allo
         },
         secondaryNpc,
         messages: cleanedMessages,
+        ...(photoTagged && { photoTagged: true }),
+        ...(photo && { photo }),
         choices: normalizeReplyChoices(json?.choices),
     };
 }
@@ -867,11 +919,14 @@ function privateNpcReply(packet) {
         noReply: packet.noReply,
         ignoredReason: packet.ignoredReason,
         messages: packet.messages,
+        photo: packet.photo,
         choices: packet.choices,
     };
 }
 
-export function applyStoryPacket(story, packet, { markUnread = true, activeNpcId = null, privateReply = false } = {}) {
+export function applyStoryPacket(story, packet, {
+    markUnread = true, activeNpcId = null, privateReply = false, photoAttemptId,
+} = {}) {
     const next = normalizeStory(story, story?.avatar, story?.charName);
     if (next.playerDead) return { story: next, npc: null, added: [], taskCompleted: false };
     if (privateReply) packet = privateNpcReply(packet);
@@ -921,6 +976,7 @@ export function applyStoryPacket(story, packet, { markUnread = true, activeNpcId
 
     let npc = next.npcs.find(n => n.id === packet.npc.id)
         || next.npcs.find(n => n.name.toLowerCase() === packet.npc.name.toLowerCase());
+    const wasUnavailable = npc?.state === 'dead' || npc?.state === 'blocked';
     if (!npc) {
         npc = normalizeNpc({
             id: packet.npc.id,
@@ -946,7 +1002,6 @@ export function applyStoryPacket(story, packet, { markUnread = true, activeNpcId
         if (packet.npc.speechStyle && !npc.speechStyle) npc.speechStyle = packet.npc.speechStyle;
         if (packet.npc.willingness) npc.willingness = packet.npc.willingness;
         if (packet.npc.knowsMainChat) npc.knowsMainChat = true;
-        const wasUnavailable = npc.state === 'dead' || npc.state === 'blocked';
         if (packet.npcState && packet.npcState !== npc.state) {
             npc.state = packet.npcState;
             npc.stateReason = '';
@@ -990,24 +1045,31 @@ export function applyStoryPacket(story, packet, { markUnread = true, activeNpcId
 
     const added = [];
     const now = Date.now();
-    if (packet.noReply || packet.messages?.length) {
+    const replies = (packet.messages || []).map(text => ({ text }));
+    if (photoAttemptId && packet.photo && !packet.noReply && !wasUnavailable && !npcMessageBlockReason(next, npc)) {
+        const { prompt, index, separate } = packet.photo;
+        const photo = { prompt, state: 'pending', startedAt: now, attemptId: photoAttemptId, url: '' };
+        if (separate) replies.splice(index, 0, { text: '', photo });
+        else replies[index].photo = photo;
+    }
+    if (packet.noReply || replies.length) {
         const previousMessage = npc.messages.at(-1);
         if (previousMessage) delete previousMessage.choices;
     }
     if (packet.noReply) {
         npc.lastIgnored = true;
         npc.ignoredReason = packet.ignoredReason || 'Прочитано · не отвечает в чате';
-    } else if (packet.messages?.length) {
+    } else if (replies.length) {
         npc.lastIgnored = false;
         npc.ignoredReason = '';
     }
-    (packet.messages || []).forEach((text, i) => {
+    replies.forEach((reply, index) => {
         const msg = {
             id: uid('nm'),
             isUser: false,
             name: npc.name,
-            text,
-            ts: now + i * 15,
+            ...reply,
+            ts: now + index * 15,
         };
         npc.messages.push(msg);
         added.push(msg);
@@ -1098,7 +1160,8 @@ export function totalStoryUnread(story) {
 /** Создаёт неглубоко-рекурсивный чекпоинт сюжета без вложенной истории checkpoints. */
 export function createCheckpoint(story, label = '') {
     const cur = normalizeStory(story, story?.avatar, story?.charName);
-    const snapshot = JSON.parse(JSON.stringify({ ...cur, checkpoints: [] }));
+    const { npcPhotoSpend, ...snapshotStory } = cur;
+    const snapshot = JSON.parse(JSON.stringify({ ...snapshotStory, checkpoints: [] }));
     const id = 'cp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
     const fallbackLabel = `Глава ${cur.chapter} · ${cur.chapterTitle || cur.title || 'Сохранение'}`;
     const cpLabel = String(label || fallbackLabel).trim().slice(0, 72);
@@ -1122,12 +1185,18 @@ export function restoreCheckpoint(story, checkpointId = null) {
     const restored = normalizeStory({
         ...target.snapshot,
         restorationId: uid('restore'),
+        npcPhotoSpend: cur.npcPhotoSpend,
         playerDead: false,
         deathTitle: '',
         deathReason: '',
         checkpoints: list,
         updatedAt: Date.now(),
     }, cur.avatar, cur.charName);
+    for (const npc of restored.npcs) {
+        for (const message of npc.messages) {
+            if (message.photo?.state === 'pending') message.photo.state = 'failed';
+        }
+    }
     return restored;
 }
 

@@ -1,5 +1,5 @@
 import { messageId, sameMessageView, toView, toViews } from '../core/message.js';
-import { hasPhotoSlot, isEmptyPhotoMessage, photoAttemptActive, photoOf } from '../core/character-photo.js';
+import { countNpcPhotos, hasPhotoSlot, isEmptyPhotoMessage, photoAttemptActive, photoOf } from '../core/character-photo.js';
 import { isSpeakableText, speakTextHash, voiceAttemptActive, voiceFileUrl, voiceOf } from '../core/voice.js';
 import { pendingForSummary } from '../core/memory.js';
 import { readUpTo } from '../core/read.js';
@@ -7,9 +7,10 @@ import { debitProactive, proactiveHistory, recentProactiveSpend, refundProactive
 import { generatedPhotoUrl, userImageUrl } from '../core/image-path.js';
 import { makeFileName, makeHeader, splitChat, hasSvyazMark, isSvyazFileName } from '../core/chatfile.js';
 import { getCtx, isOpenInTavern, warn } from './ctx.js';
-import { activePhotoIds, photoLimitFor, photoLimitInContext } from './character-photos.js';
+import { activePhotoIds, npcPhotoLimitFor, npcPhotoLimitInContext, photoLimitFor, photoLimitInContext } from './character-photos.js';
 import { isSendingOutgoing, withBrowserLock } from './browser-lock.js';
 import { fileIsOpenInTavern } from './chat-guard.js';
+import { getStory } from './story-storage.js';
 
 const HISTORY_HASH_OFFSET = 2166136261;
 const HISTORY_HASH_PRIME = 16777619;
@@ -330,10 +331,10 @@ function conversationFor(avatar, file, chat) {
         });
     }
 
-    function withFreshFile(task, { create = false, allowMissing = true } = {}) {
+    function withFreshFile(task, { create = false, allowEmpty = create, allowMissing = true } = {}) {
         return enqueue(() => withWriteLock(avatar, async () => {
             checkActiveFile();
-            if (!await refresh({ findExisting: true, chooseName: create, allowMissing }) || (!hasFile && !create)) return false;
+            if (!await refresh({ findExisting: true, chooseName: create, allowMissing }) || (!hasFile && !allowEmpty)) return false;
             checkActiveFile();
             return task();
         }));
@@ -444,11 +445,13 @@ function conversationFor(avatar, file, chat) {
         });
     }
 
-    async function quotaHasSlot(ownPhotoId) {
+    async function quotaHasSlot(ownPhotoId, ownNpcPhotoId, npc = false) {
         const activeIds = await activePhotoIds();
         if (!activeIds) return false;
-        const limit = photoLimitInContext({ avatar, file });
-        return hasPhotoSlot(messages, limit, activeIds, Date.now(), ownPhotoId);
+        const limit = npc ? npcPhotoLimitInContext() : photoLimitInContext({ avatar, file });
+        const now = Date.now();
+        const npcPhotos = countNpcPhotos(getStory(avatar), now, ownNpcPhotoId);
+        return hasPhotoSlot(messages, limit - npcPhotos, activeIds, now, ownPhotoId);
     }
 
     async function canReservePhoto(retryPhotoId) {
@@ -817,6 +820,13 @@ function conversationFor(avatar, file, chat) {
                 requireOpen();
                 return hasReplyPhotoSlot();
             },
+            withNpcPhotoSlot(ownNpcPhotoId, useSlot) {
+                requireOpen();
+                return withFreshFile(async () => {
+                    if (await npcPhotoLimitFor() && await quotaHasSlot(undefined, ownNpcPhotoId, true)) return useSlot();
+                    return false;
+                }, { allowEmpty: true, allowMissing: false });
+            },
             startPhoto(expected) {
                 requireOpen();
                 return startPhoto(expected);
@@ -942,6 +952,26 @@ export async function openConversation(character, { existingOnly = false, backgr
         return conversation.acquire();
     } finally {
         if (openingByAvatar.get(avatar) === opening) openingByAvatar.delete(avatar);
+    }
+}
+
+export async function withNpcPhotoSlot(character, ownNpcPhotoId, useSlot) {
+    try {
+        return await checkSlot();
+    } catch (error) {
+        if (!(error instanceof ChatListError) || !error.mayBeMissingDirectory) throw error;
+        // В ST 1.19 запрос без имени файла создаёт каталог, если тот отсутствует.
+        await withWriteLock(character.avatar, () => post('/api/chats/get', { avatar_url: character.avatar }));
+        return checkSlot();
+    }
+
+    async function checkSlot() {
+        const conv = await openConversation(character, { background: true });
+        try {
+            return await conv.withNpcPhotoSlot(ownNpcPhotoId, useSlot);
+        } finally {
+            conv.release();
+        }
     }
 }
 

@@ -140,3 +140,7 @@ export function sameMessageView(view, other) {
         && other.photo?.state === view.photo?.state && other.photo?.prompt === view.photo?.prompt
         && other.photo?.startedAt === view.photo?.startedAt && other.photo?.attemptId === view.photo?.attemptId;
 }
+
+export function photoUpdateView(displayed, incoming) {
+    return !displayed.photo && !incoming.photo ? displayed : incoming;
+}

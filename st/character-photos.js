@@ -16,8 +16,15 @@ const SOURCE_KEYS = {
 };
 const VIDEO_MODELS = { openai: /sora-2/i, google: /^veo-/i, zai: /cogvideox|vidu/i };
 const IMAGINE_MODES = /^(?:you|me|scene|raw_last|last|face|background)$|^char[\s,]/i;
+const TAVERN_PROMPT_MACRO = /\{\{|<(?:USER|BOT|CHAR|GROUP|GROUP_NOT_MUTED|GROUPNOTMUTED|CHARIFNOTGROUP)>/i;
 const MACRO_BRACKETS = { '{': '｛', '}': '｝', '<': '＜', '>': '＞' };
 let imageQueue = Promise.resolve();
+let mediaUpdates;
+
+export function mediaChannel() {
+    if (globalThis.window && globalThis.BroadcastChannel) mediaUpdates ??= new BroadcastChannel(accountKey('svyaz-media'));
+    return mediaUpdates;
+}
 
 function imagineCommand(ctx) {
     if (ctx.extensionSettings?.disabledExtensions?.includes(IMAGE_EXTENSION)) return;
@@ -91,6 +98,21 @@ export async function photoLimitFor(conv, ctx = getCtx()) {
     return limit;
 }
 
+export function npcPhotoLimitInContext(ctx = getCtx()) {
+    const settings = getSettings(ctx);
+    if (!settings.enabled || !settings.characterPhotos) return 0;
+    const sd = ctx.extensionSettings?.sd;
+    // ComfyUI может подставить аватар открытой карточки из шаблона.
+    if (!sd || sd.source === 'comfy') return 0;
+    if ([sd.prompt_prefix, sd.negative_prompt].some(prefix => TAVERN_PROMPT_MACRO.test(prefix))) return 0;
+    return settings.photosPerDay;
+}
+
+export async function npcPhotoLimitFor(ctx = getCtx()) {
+    const limit = npcPhotoLimitInContext(ctx);
+    return limit && await characterPhotosAvailable(ctx) ? limit : 0;
+}
+
 export function isPhotoRunning(id) {
     return activePhotos.has(id);
 }
@@ -143,29 +165,44 @@ function imageTrigger(prompt) {
     return IMAGINE_MODES.test(literal) ? `photo, ${literal}` : literal;
 }
 
-async function generateCharacterPhoto(conv, prompt, beforeGenerate) {
+async function generateCharacterPhoto(conv, prompt, { beforeGenerate, authorizeNpc } = {}) {
     const trigger = imageTrigger(prompt);
     if (!trigger) return;
     const ctx = getCtx();
     const source = ctx.extensionSettings?.sd?.source;
-    if (!await photoLimitFor(conv, ctx)) return;
-    if (beforeGenerate && !await beforeGenerate()) return;
+    const limit = authorizeNpc ? await npcPhotoLimitFor(ctx) : await photoLimitFor(conv, ctx);
+    if (!limit) return;
 
-    const current = getCtx();
-    const sd = current.extensionSettings?.sd;
-    if (!photoLimitInContext(conv, current) || sd?.source !== source || usesVideoModel(sd)) return;
-    const command = imagineCommand(current);
-    if (!command) return;
-    const args = { quiet: 'true', gallery: 'false' };
-    if (sd.free_extend) args.extend = 'false';
-    const path = await command.callback(args, trigger);
+    function invokeImagine(beforeDispatch) {
+        const current = getCtx();
+        const sd = current.extensionSettings?.sd;
+        const currentLimit = authorizeNpc ? npcPhotoLimitInContext(current) : photoLimitInContext(conv, current);
+        if (!currentLimit || sd?.source !== source || usesVideoModel(sd)) return;
+        const command = imagineCommand(current);
+        if (!command) return;
+        const args = { quiet: 'true', gallery: 'false' };
+        if (sd.free_extend) args.extend = 'false';
+        if (beforeDispatch && !beforeDispatch()) return;
+        return command.callback(args, trigger);
+    }
+
+    if (beforeGenerate && !await beforeGenerate()) return;
+    const path = await (authorizeNpc ? authorizeNpc(invokeImagine) : invokeImagine());
     if (generatedPhotoUrl(path, location.origin)) return path;
 }
 
-export function generatePhoto(conv, prompt, beforeGenerate) {
-    const task = imageQueue.then(() => generateCharacterPhoto(conv, prompt, beforeGenerate));
+function enqueuePhoto(generate) {
+    const task = imageQueue.then(generate);
     imageQueue = task.catch(() => {});
     return task;
+}
+
+export function generatePhoto(conv, prompt, beforeGenerate) {
+    return enqueuePhoto(() => generateCharacterPhoto(conv, prompt, { beforeGenerate }));
+}
+
+export function generateNpcPhoto(prompt, authorizeNpc) {
+    return enqueuePhoto(() => generateCharacterPhoto(null, prompt, { authorizeNpc }));
 }
 
 export async function completePhoto(conv, message, onStart) {
