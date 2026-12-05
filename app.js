@@ -41,7 +41,6 @@ const replyQueues = new Map();
 const IDENTITY_MACROS = /{{(?:char|user|group|groupNotMuted|charIfNotGroup)}}|<(?:USER|BOT|CHAR|GROUP|CHARIFNOTGROUP)>/gi;
 let conversationOpenRequest = 0;
 let visibleConversation;
-let pendingMainForward = null;
 let pendingNpcForward = null;
 let mediaUpdates;
 
@@ -1062,13 +1061,8 @@ function handleForwardMessage({ ch, view, sourceKind, sourceNpcId = null, source
         onConfirm: async ({ targetKind, targetNpcId, comment }) => {
             const draft = { text: comment || '', forward: fwdObj };
             if (targetKind === 'main') {
-                if (visibleConversation?.avatar === ch.avatar && getOpenScreen()?.isOpen() && visibleConversation.send) {
-                    void visibleConversation.send(draft, visibleConversation.screen);
-                    return;
-                }
-                pendingMainForward = { avatar: ch.avatar, draft };
-                hub.openMainDialog(ch.avatar);
-                return;
+                if (visibleConversation?.avatar !== ch.avatar) void hub.openMainDialog(ch.avatar);
+                return sendMainForward(ch, draft);
             }
             if (targetKind === 'npc' && targetNpcId) {
                 pendingNpcForward = { avatar: ch.avatar, npcId: targetNpcId, draft };
@@ -1302,6 +1296,92 @@ function hideConversationScreen() {
     getOpenScreen()?.close(true);
 }
 
+async function sendMainMessage(conv, ch, draft) {
+    const { avatar } = ch;
+    const id = newMessageId();
+    const now = Date.now();
+    const sending = conv.retain();
+    try {
+        const snapshot = personaSnapshot();
+        const name = snapshot.userName;
+        const screen = screenFor(sending);
+        if (screen) {
+            finishReply(screen);
+            visibleConversation.lastOutgoing = id;
+            screen.setRetry();
+        }
+        const isVoice = Boolean(draft.voice);
+        const hasFwd = Boolean(draft.forward?.text);
+        const msgText = isVoice ? (draft.voice.text || 'Голосовое сообщение') : (draft.text || '');
+        screen?.addMessage({
+            id, isUser: true, name, text: msgText, ts: now,
+            images: draft.previewUrl ? [draft.previewUrl] : [],
+            ...(hasFwd && { forward: draft.forward }),
+            ...(isVoice && { voice: { state: 'done', url: draft.voice.previewUrl || '' } }),
+        }, 'pending');
+        playUiSound(getSettings().uiTheme, 'sent', getSettings().uiSounds);
+        const recentSnippet = isVoice
+            ? `🎤 ${msgText.slice(0, 60)}`
+            : (msgText?.trim() || (hasFwd ? `↪ ${draft.forward.from}: ${draft.forward.text}` : 'Фото'));
+        touchRecentDialog(avatar, {
+            snippet: recentSnippet.slice(0, 80),
+            ts: now,
+            lastFromUser: true,
+            unread: 0,
+        });
+        const relRes = recordInteraction(avatar, msgText || draft.forward?.text || '', true);
+        if (relRes?.label) screen?.showRelToast?.(relRes.label);
+
+        let uploadedVoice = null;
+        if (isVoice && draft.voice.blob) {
+            uploadedVoice = await uploadUserVoice(id, draft.voice.blob).catch(() => null);
+        }
+        const message = createMessage({
+            id, isUser: true, name, text: msgText, now,
+            ...(hasFwd && { forward: draft.forward }),
+            ...(isVoice && {
+                voice: {
+                    state: 'done',
+                    url: uploadedVoice?.url || '',
+                    ext: uploadedVoice?.ext || draft.voice.ext || 'webm',
+                },
+            }),
+        });
+        const saved = await withOutgoingActivity(ch.avatar, () => {
+            const saving = sending.append(message, {
+                persona: snapshot, imageFile: draft.file, upload: () => uploadImage(draft.file, ch.name),
+            });
+            onUserMessage(sending, ch, id, now, snapshot);
+            return saving;
+        });
+        const visible = screenFor(sending);
+        if (visible) showSaved(visible, saved);
+    } catch (e) {
+        fail('отправка не удалась', e);
+        screenFor(sending)?.setState(id, 'failed');
+        toast('error', 'Не удалось сохранить сообщение.');
+    } finally {
+        sending.release();
+    }
+}
+
+export async function sendMainForward(character, draft) {
+    const showing = visibleConversation;
+    if (showing?.avatar === character.avatar) return sendMainMessage(showing.conversation, character, draft);
+
+    let conv;
+    try {
+        conv = await openConversation(character);
+        if (isOpenInTavern(conv)) return toast('warning', SVYAZ_CHAT_WARNING);
+        await sendMainMessage(conv, character, draft);
+    } catch (error) {
+        fail('не удалось загрузить переписку для пересылки', error);
+        toast('error', 'Не удалось загрузить переписку для пересылки.');
+    } finally {
+        conv?.release();
+    }
+}
+
 async function openForCharacter(ch, characterId) {
     if (!getSettings().enabled) return;
     const request = ++conversationOpenRequest;
@@ -1315,14 +1395,7 @@ async function openForCharacter(ch, characterId) {
 
     const currentScreen = getOpenScreen();
     if (currentScreen?.isOpen() && visibleConversation?.screen === currentScreen
-        && visibleConversation.avatar === avatar && (!hub || hub.stageEl().contains(currentScreen.el))) {
-        if (pendingMainForward?.avatar === avatar && visibleConversation.send) {
-            const { draft } = pendingMainForward;
-            pendingMainForward = null;
-            void visibleConversation.send(draft, visibleConversation.screen);
-        }
-        return;
-    }
+        && visibleConversation.avatar === avatar && (!hub || hub.stageEl().contains(currentScreen.el))) return;
     let conv;
     try {
         conv = await openConversation(ch);
@@ -1334,71 +1407,6 @@ async function openForCharacter(ch, characterId) {
     if (!isCurrentRequest()) {
         conv.release();
         return;
-    }
-
-    async function send(draft, screen) {
-        const id = newMessageId();
-        const now = Date.now();
-        const sending = conv.retain();
-        try {
-            const snapshot = personaSnapshot();
-            const name = snapshot.userName;
-            finishReply(screen);
-            visibleConversation.lastOutgoing = id;
-            screen.setRetry();
-            const isVoice = Boolean(draft.voice);
-            const hasFwd = Boolean(draft.forward?.text);
-            const msgText = isVoice ? (draft.voice.text || 'Голосовое сообщение') : (draft.text || '');
-            screen.addMessage({
-                id, isUser: true, name, text: msgText, ts: now,
-                images: draft.previewUrl ? [draft.previewUrl] : [],
-                ...(hasFwd && { forward: draft.forward }),
-                ...(isVoice && { voice: { state: 'done', url: draft.voice.previewUrl || '' } }),
-            }, 'pending');
-            playUiSound(getSettings().uiTheme, 'sent', getSettings().uiSounds);
-            const recentSnippet = isVoice
-                ? `🎤 ${msgText.slice(0, 60)}`
-                : (msgText?.trim() || (hasFwd ? `↪ ${draft.forward.from}: ${draft.forward.text}` : 'Фото'));
-            touchRecentDialog(avatar, {
-                snippet: recentSnippet.slice(0, 80),
-                ts: now,
-                lastFromUser: true,
-                unread: 0,
-            });
-            const relRes = recordInteraction(avatar, msgText || draft.forward?.text || '', true);
-            if (relRes?.label) screen.showRelToast?.(relRes.label);
-
-            let uploadedVoice = null;
-            if (isVoice && draft.voice.blob) {
-                uploadedVoice = await uploadUserVoice(id, draft.voice.blob).catch(() => null);
-            }
-            const message = createMessage({
-                id, isUser: true, name, text: msgText, now,
-                ...(hasFwd && { forward: draft.forward }),
-                ...(isVoice && {
-                    voice: {
-                        state: 'done',
-                        url: uploadedVoice?.url || '',
-                        ext: uploadedVoice?.ext || draft.voice.ext || 'webm',
-                    },
-                }),
-            });
-            const saved = await withOutgoingActivity(ch.avatar, () => {
-                const saving = sending.append(message, {
-                    persona: snapshot, imageFile: draft.file, upload: () => uploadImage(draft.file, ch.name),
-                });
-                onUserMessage(sending, ch, id, now, snapshot);
-                return saving;
-            });
-            const visible = screenFor(sending);
-            if (visible) showSaved(visible, saved);
-        } catch (e) {
-            fail('отправка не удалась', e);
-            screen.setState(id, 'failed');
-            toast('error', 'Не удалось сохранить сообщение.');
-        } finally {
-            sending.release();
-        }
     }
 
     async function retryOutgoing(id, screen) {
@@ -1440,7 +1448,7 @@ async function openForCharacter(ch, characterId) {
             return toast('warning', SVYAZ_CHAT_WARNING);
         }
         onTriggerProactiveHook(ch.avatar, conv, ch);
-        const showing = { key: conv.key, avatar, conversation: conv, send };
+        const showing = { key: conv.key, avatar, conversation: conv };
         const views = conv.views().map(displayView);
         const story = getStory(ch.avatar, ch.name);
         markDialogRead(avatar);
@@ -1459,7 +1467,7 @@ async function openForCharacter(ch, characterId) {
             onCloseApp: hub?.isOpen() ? () => hub.close() : undefined,
             enterSends: () => getSettings().enterSends,
             onCall: () => void startPhoneCall({ ch, direction: 'outgoing' }),
-            onSend: send,
+            onSend: draft => sendMainMessage(conv, ch, draft),
             onForward: view => handleForwardMessage({ ch, view, sourceKind: 'main', sourceName: ch.name }),
             onDeleteMessage: async (view, scr) => {
                 try {
@@ -1523,11 +1531,6 @@ async function openForCharacter(ch, characterId) {
         });
         for (const id of readUpTo(views)) screen.setRead(id, true);
         if (!replyQueues.has(conv.key)) screen.setRetry(lastUnreadOutgoing(views)?.id);
-        if (pendingMainForward?.avatar === avatar) {
-            const { draft } = pendingMainForward;
-            pendingMainForward = null;
-            void send(draft, screen);
-        }
     } catch (e) {
         conv.release();
         fail('не удалось открыть экран', e);

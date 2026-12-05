@@ -222,7 +222,9 @@ export async function sendNpcMessage(character, npcId, text, { forward = null, v
         const prompt = buildNpcReplyPrompt(curStory, npc, digest, clean, forward);
         const privateReply = npc.knowsMainChat;
         const packetOptions = { allowMainChatGrant: false };
-        let raw = await callStoryModel(prompt, character, digest.userName);
+        const request = { onRequestStart: () => Boolean(readPendingReply(privateReply)) };
+        let raw = await callStoryModel(prompt, character, digest.userName, 0, request);
+        if (raw == null) return null;
         let current = readPendingReply(privateReply);
         if (!current) return null;
         let packet = parseStoryPacket(raw, npc.name, packetOptions);
@@ -232,7 +234,8 @@ export async function sendNpcMessage(character, npcId, text, { forward = null, v
                 prompt,
                 'ВАЖНО: верни ТОЛЬКО валидный JSON с массивом messages или no_reply=true, без лишнего текста.',
             );
-            raw = await callStoryModel(retryPrompt, character, digest.userName, 3200);
+            raw = await callStoryModel(retryPrompt, character, digest.userName, 3200, request);
+            if (raw == null) return null;
             current = readPendingReply(privateReply);
             if (!current) return null;
             packet = parseStoryPacket(raw, npc.name, packetOptions);
