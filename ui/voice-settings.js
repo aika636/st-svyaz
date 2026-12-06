@@ -16,6 +16,8 @@ export function bindVoiceSettings(wrap, currentAvatar) {
     const removeKey = wrap.querySelector('#svz_remove_tts_key');
     const formatStatus = wrap.querySelector('#svz_tts_format_status');
     const model = wrap.querySelector('#svz_tts_model');
+    const sttModel = wrap.querySelector('#svz_stt_model');
+    const sttLanguage = wrap.querySelector('#svz_stt_language');
     const limit = wrap.querySelector('#svz_voice_per_day');
     const defaultVoice = wrap.querySelector('#svz_default_voice');
     const characterVoice = wrap.querySelector('#svz_character_voice');
@@ -26,6 +28,7 @@ export function bindVoiceSettings(wrap, currentAvatar) {
     const status = wrap.querySelector('#svz_test_voice_status');
     let shownAvatar;
     let hasAddressDraft = false;
+    let confirmedKeyAddress;
     let testing = false;
     let audio;
     let sampleUrl;
@@ -46,11 +49,17 @@ export function bindVoiceSettings(wrap, currentAvatar) {
         const addressInput = base.value.trim();
         const normalizedAddress = normalizeTtsBaseUrl(addressInput);
         const invalidAddress = Boolean(addressInput && !normalizedAddress);
+        const addressUnconfirmed = invalidAddress || (normalizedAddress ?? '') !== settings.ttsBaseUrl;
         baseError.hidden = !invalidAddress;
         base.setAttribute('aria-invalid', String(invalidAddress));
         keyStatus.hidden = removeKey.hidden = !settings.ttsKey;
-        key.disabled = !settings.ttsBaseUrl;
+        const keyAddress = addressUnconfirmed ? undefined : normalizedAddress;
+        if (keyAddress !== confirmedKeyAddress) key.value = '';
+        confirmedKeyAddress = keyAddress;
+        key.disabled = !keyAddress;
         model.value = settings.ttsModel;
+        sttModel.value = settings.sttModel;
+        sttLanguage.value = settings.sttLanguage;
         limit.value = settings.voicePerDay;
         defaultVoice.value = settings.defaultVoice?.voice ?? '';
         characterVoice.value = profile?.voice ?? '';
@@ -65,7 +74,6 @@ export function bindVoiceSettings(wrap, currentAvatar) {
         formatStatus.textContent = supportsMp3 ? '' : 'Звук этой модели сохраняется в WAV.';
         formatStatus.hidden = supportsMp3;
         setupHint.hidden = Boolean(settings.ttsBaseUrl && selectedModel);
-        const addressUnconfirmed = invalidAddress || (normalizedAddress ?? '') !== settings.ttsBaseUrl;
         test.disabled = testing || addressUnconfirmed || !avatar
             || !voiceConfig(settings, avatar) || !voiceSettingsCurrent(settings);
         if (avatar !== shownAvatar) {
@@ -77,6 +85,8 @@ export function bindVoiceSettings(wrap, currentAvatar) {
 
     limit.min = LIMITS.voicePerDay.min;
     limit.max = LIMITS.voicePerDay.max;
+    sttModel.maxLength = LIMITS.sttModel;
+    sttLanguage.maxLength = LIMITS.sttLanguage;
     function saveVoiceSettings(patch) {
         try {
             patchSettings(patch);
@@ -106,13 +116,17 @@ export function bindVoiceSettings(wrap, currentAvatar) {
     key.addEventListener('change', () => {
         const ttsKey = key.value.trim();
         key.value = '';
-        if (ttsKey) saveVoiceSettings({ ttsKey });
+        const address = normalizeTtsBaseUrl(base.value.trim());
+        if (!ttsKey || !address || address !== getSettings().ttsBaseUrl || address !== confirmedKeyAddress) return;
+        saveVoiceSettings({ ttsKey });
     });
     removeKey.addEventListener('click', () => {
         key.value = '';
         saveVoiceSettings({ ttsKey: '' });
     });
     model.addEventListener('change', () => saveVoiceSettings({ ttsModel: model.value }));
+    sttModel.addEventListener('change', () => saveVoiceSettings({ sttModel: sttModel.value }));
+    sttLanguage.addEventListener('change', () => saveVoiceSettings({ sttLanguage: sttLanguage.value }));
     limit.addEventListener('change', () => saveVoiceSettings({ voicePerDay: limit.valueAsNumber }));
     defaultVoice.addEventListener('change', () => {
         saveVoiceSettings({ defaultVoice: { ...getSettings().defaultVoice, voice: defaultVoice.value } });

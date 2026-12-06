@@ -1263,32 +1263,43 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
 .svz-mic:hover { color: var(--svz-accent); }
 .svz-mic svg { width: 20px; height: 20px; display: block; }
 .svz-voice-rec-bar {
-    display: flex;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
     align-items: center;
-    gap: 8px;
+    column-gap: 8px;
     padding: 8px 10px;
     border-top: 1px solid var(--svz-border);
 }
+.svz-voice-rec-status, .svz-voice-rec-notice {
+    color: var(--svz-text);
+    font-size: 13px;
+}
+.svz-voice-rec-status { grid-column: 1 / -1; }
+.svz-voice-rec-status:not(:empty) { padding-bottom: 4px; }
+.svz-voice-rec-notice:not(:empty) { padding: 6px 12px; }
+.svz-voice-rec-clock { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .svz-voice-rec-dot {
-    width: 10px;
-    height: 10px;
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
-    background: #ef4444;
-    box-shadow: 0 0 10px #ef4444;
+    background: var(--svz-danger);
+    box-shadow: 0 0 8px var(--svz-danger);
+    visibility: hidden;
+}
+.svz-voice-rec-bar--recording .svz-voice-rec-dot {
+    visibility: visible;
     animation: svz-fab-pulse 1.1s infinite;
-    flex-shrink: 0;
 }
 .svz-voice-rec-timer {
     font-size: 12px;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
-    color: #ef4444;
-    flex-shrink: 0;
+    color: var(--svz-text-dim);
 }
 .svz-screen input.svz-voice-rec-text {
-    flex: 1 1 auto;
+    width: 100%;
     min-width: 0;
-    height: 36px;
+    min-height: var(--svz-tap);
     padding: 0 12px;
     border-radius: 16px;
     border: 1px solid var(--svz-border);
@@ -1296,20 +1307,18 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
     color: var(--svz-text) !important;
     font: inherit;
     font-size: 13px;
-    outline: none;
 }
-.svz-screen .svz-voice-rec-cancel {
-    min-width: 34px; min-height: 34px; padding: 0 8px; color: var(--svz-text-dim);
-}
+.svz-screen .svz-voice-rec-text::placeholder { color: var(--svz-text-dim); }
+.svz-screen .svz-voice-rec-cancel { padding: 0; color: var(--svz-text-dim); }
 .svz-screen .svz-voice-rec-send {
-    min-height: 34px;
-    padding: 0 12px;
+    padding: 0;
     border-radius: 999px;
     background: var(--svz-accent) !important;
     color: var(--svz-accent-ink) !important;
-    font-size: 12.5px;
-    font-weight: 700;
+    -webkit-tap-highlight-color: transparent;
 }
+.svz-voice-rec-send .svz-icon { --svz-icon-source: var(--svz-icon-send); }
+.svz-voice-rec-send:disabled { opacity: 0.55; }
 
 .svz-character-open {
     min-width: 44px;
@@ -1455,6 +1464,11 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
 
 .svz-settings :is(.text_pole, .svz-reset-memory) { box-sizing: border-box; max-width: 100%; min-height: 44px; }
 .svz-settings .svz-reset-memory { display: block; }
+.svz-settings .svz-voice-settings { min-inline-size: 0; }
+.svz-voice-settings > :is(label[for], small, .text_pole) { display: block; }
+.svz-settings .svz-voice-settings > .text_pole { width: 100%; margin-inline: 0; }
+.svz-settings .svz-voice-settings > button { min-height: 44px; }
+.svz-voice-settings [hidden], .svz-voice-settings small:empty { display: none !important; }
 .svz-main-chat-bridge { display: grid; min-inline-size: 0; }
 .svz-settings .checkbox_label {
     display: flex;

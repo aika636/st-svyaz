@@ -5,12 +5,13 @@ import { colorScheme } from '../core/color.js';
 import { safeImageUrl } from '../core/image-path.js';
 import { photoUpdateView, sameMessageView } from '../core/message.js';
 import { decayMood } from '../core/mood.js';
-import { storedVoiceUrl } from '../core/voice.js';
+import { normalizeSpeechLanguage, storedVoiceUrl, sttConfig, voiceNoteExtension } from '../core/voice.js';
 
 import { formatAudioDuration, playVoiceAudio, stopVoiceAudio } from './voice-player.js';
 import { formatThemePresence, themeMeta } from './themes.js';
 import { deviceStatusBarMarkup, themeDecorMarkup } from './theme-decor.js';
 import { getSettings, onSettingsChanged } from '../st/ctx.js';
+import { MAX_TRANSCRIPTION_BYTES, requestTranscription } from '../st/voice.js';
 
 const OWN = 'data-svz-own';
 function isLocalBlobUrl(url) {
@@ -62,6 +63,10 @@ const VOICE_WAVE_BARS = 28;
 const VOICE_SPEEDS = [1, 1.5, 2];
 const SPEAK_PLAYBACK_ERROR = 'Не удалось воспроизвести озвучку.';
 const MOOD_REFRESH_MS = 60_000;
+const MAX_RECORDING_MS = 3 * 60_000;
+const RECORDING_TICK_MS = 500;
+const RECORDING_NOTICE_MS = 4_000;
+const SPEECH_END_TIMEOUT_MS = 1_500;
 
 function el(tag, cls, attrs) {
     const n = document.createElement(tag);
@@ -310,24 +315,26 @@ export function openScreen(opts) {
 
     const recBar = el('div', 'svz-voice-rec-bar');
     recBar.hidden = true;
+    const recStatus = el('div', 'svz-voice-rec-status', { role: 'status' });
+    const recClock = el('div', 'svz-voice-rec-clock');
     const recDot = el('span', 'svz-voice-rec-dot', { 'aria-hidden': 'true' });
     const recTimerEl = el('span', 'svz-voice-rec-timer');
     recTimerEl.textContent = '0:00';
+    recClock.append(recDot, recTimerEl);
     const recTextInp = el('input', 'svz-voice-rec-text', {
         type: 'text',
-        placeholder: 'Текст/расшифровка голосового (по желанию)…',
+        placeholder: 'Расшифровка',
         'aria-label': 'Текст голосового сообщения',
     });
-    const recCancelBtn = el('button', 'svz-voice-rec-cancel', { type: 'button', title: 'Отменить запись' });
-    recCancelBtn.textContent = '✕';
-    const recSendBtn = el('button', 'svz-voice-rec-send', { type: 'button', title: 'Отправить голосовое' });
-    recSendBtn.textContent = 'Отправить 🎤';
-    recBar.append(recDot, recTimerEl, recTextInp, recCancelBtn, recSendBtn);
+    const recCancelBtn = button('svz-voice-rec-cancel', 'Отменить запись', '✕');
+    const recSendBtn = button('svz-voice-rec-send', 'Отправить голосовое');
+    recBar.append(recStatus, recClock, recTextInp, recCancelBtn, recSendBtn);
+    const recNotice = el('div', 'svz-voice-rec-notice', { role: 'status' });
 
     const lockedBar = el('div', 'svz-composer-locked');
     lockedBar.hidden = true;
 
-    composer.append(preview, emojiPanel, recBar, row, lockedBar, file);
+    composer.append(preview, emojiPanel, recBar, recNotice, row, lockedBar, file);
 
     const photoViewer = el('dialog', 'svz-photo-viewer', { 'aria-label': 'Фото' });
     const fullPhoto = el('img', 'svz-photo-full', { alt: 'Фото из переписки' });
@@ -1114,107 +1121,235 @@ export function openScreen(opts) {
     });
     sendBtn.addEventListener('click', submit);
 
-    // Запись голосового сообщения (через MediaRecorder + авто-расшифровка SpeechRecognition или ввод текста)
-    let recorder = null;
-    let recStream = null;
-    let recRecognition = null;
-    let recChunks = [];
-    let recInterval = null;
-    let recStartAt = 0;
+    let recording;
+    let recNoticeTimer;
 
-    function stopRecorder(cancel = false) {
-        clearInterval(recInterval);
-        recInterval = null;
-        if (recRecognition) {
-            try { recRecognition.stop(); } catch { /* ignore */ }
-            recRecognition = null;
+    function recordingSettings() {
+        try { return getSettings(); } catch { return {}; }
+    }
+
+    function showRecordingNotice(text) {
+        clearTimeout(recNoticeTimer);
+        recNotice.textContent = text;
+        if (text) recNoticeTimer = setTimeout(() => { recNotice.textContent = ''; }, RECORDING_NOTICE_MS);
+    }
+
+    function stopTracks(stream) {
+        stream?.getTracks().forEach(track => track.stop());
+    }
+
+    function stopAudioCapture(session) {
+        const stream = session.stream;
+        session.stream = undefined;
+        try {
+            if (session.recorder && session.recorder.state !== 'inactive') session.recorder.stop();
+        } catch {
+            session.audioFailed = true;
+            session.finishAudio?.();
         }
-        if (recorder && recorder.state !== 'inactive') {
-            try { recorder.stop(); } catch { /* ignore */ }
-        }
-        recStream?.getTracks?.().forEach(t => t.stop());
-        recStream = null;
-        if (cancel) {
-            recorder = null;
-            recChunks = [];
-            recBar.hidden = true;
-            row.hidden = false;
-            recTextInp.value = '';
-        }
+        stopTracks(stream);
+    }
+
+    function abortBrowserRecognition(session) {
+        const recognition = session.recognition;
+        session.recognition = undefined;
+        try { recognition?.abort(); } catch { /* Уже остановлено браузером. */ }
+        session.finishSpeech?.();
+    }
+
+    function stopBrowserRecognition(session) {
+        if (!session.recognition || session.speechFinished) return;
+        session.speechFinished = new Promise(resolve => {
+            const timeout = setTimeout(() => abortBrowserRecognition(session), SPEECH_END_TIMEOUT_MS);
+            session.finishSpeech = () => {
+                clearTimeout(timeout);
+                session.finishSpeech = undefined;
+                resolve();
+            };
+        });
+        try { session.recognition.stop(); } catch { abortBrowserRecognition(session); }
+    }
+
+    function stopRecording(session) {
+        clearInterval(session.tick);
+        clearTimeout(session.limit);
+        recBar.classList.remove('svz-voice-rec-bar--recording');
+        stopBrowserRecognition(session);
+        stopAudioCapture(session);
+    }
+
+    function cancelRecording() {
+        const session = recording;
+        if (!session) return;
+        recording = undefined;
+        session.controller.abort();
+        abortBrowserRecognition(session);
+        stopRecording(session);
+        recBar.hidden = true;
+        row.hidden = !lockedBar.hidden;
+        recTextInp.value = '';
+    }
+
+    function startBrowserRecognition(session) {
+        const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!Recognition) return;
+        try {
+            const recognition = new Recognition();
+            if (session.language) recognition.lang = session.language.tag;
+            recognition.continuous = true;
+            recognition.interimResults = true;
+            recognition.onresult = event => {
+                if (recording !== session || session.recognition !== recognition || session.edited) return;
+                const text = Array.from(event.results, result => result[0]?.transcript ?? '').join(' ').trim();
+                if (text) recTextInp.value = text;
+            };
+            recognition.onend = () => {
+                session.recognition = undefined;
+                session.finishSpeech?.();
+            };
+            session.recognition = recognition;
+            recognition.start();
+        } catch { session.recognition = undefined; }
+    }
+
+    function recordingErrorMessage(blob) {
+        return blob ? 'Запись прервалась, сохранён фрагмент.' : 'Запись прервалась, звук не сохранился.';
+    }
+
+    function captureAudio(session, stream) {
+        session.stream = stream;
+        const recorder = new MediaRecorder(stream);
+        session.recorder = recorder;
+        recorder.start();
+        const chunks = [];
+        session.audio = new Promise(resolve => {
+            session.finishAudio = () => {
+                session.finishAudio = undefined;
+                const type = recorder.mimeType || chunks[0]?.type || 'audio/webm';
+                const blob = chunks.length ? new Blob(chunks, { type }) : undefined;
+                chunks.length = 0;
+                resolve(blob);
+                return blob;
+            };
+        });
+        recorder.ondataavailable = event => {
+            if (recording === session && event.data.size) chunks.push(event.data);
+        };
+        recorder.onerror = () => { session.audioFailed = true; };
+        recorder.onstop = () => {
+            const blob = session.finishAudio?.();
+            if (recording !== session) return;
+            stopRecording(session);
+            if (session.sending) return;
+            if (session.audioFailed) recStatus.textContent = recordingErrorMessage(blob);
+            else if (!session.atLimit) recStatus.textContent = 'Запись остановлена.';
+        };
+    }
+
+    function startRecordingTimer(session) {
+        clearInterval(session.tick);
+        clearTimeout(session.limit);
+        const startedAt = performance.now();
+        session.tick = setInterval(() => {
+            const elapsed = Math.min(performance.now() - startedAt, MAX_RECORDING_MS);
+            recTimerEl.textContent = formatAudioDuration(elapsed / 1000);
+        }, RECORDING_TICK_MS);
+        session.limit = setTimeout(() => {
+            session.atLimit = true;
+            recTimerEl.textContent = formatAudioDuration(MAX_RECORDING_MS / 1000);
+            recStatus.textContent = 'Достигнут предел записи (3:00).';
+            stopRecording(session);
+        }, MAX_RECORDING_MS);
     }
 
     micBtn.addEventListener('click', async () => {
-        if (!recBar.hidden) return;
+        if (recording || closed || !lockedBar.hidden) return;
+        const language = normalizeSpeechLanguage(recordingSettings().sttLanguage)
+            ?? normalizeSpeechLanguage(navigator.language) ?? normalizeSpeechLanguage(document.documentElement.lang);
+        const session = { controller: new AbortController(), language };
+        recording = session;
+        showRecordingNotice('');
+        emojiPanel.hidden = true;
         row.hidden = true;
         recBar.hidden = false;
-        recStartAt = Date.now();
+        recTextInp.readOnly = false;
+        recSendBtn.disabled = false;
         recTimerEl.textContent = '0:00';
-        recChunks = [];
-        recTextInp.focus();
-        recInterval = setInterval(() => {
-            const sec = Math.floor((Date.now() - recStartAt) / 1000);
-            recTimerEl.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
-        }, 500);
-        try {
-            const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-            if (SR) {
-                const sr = new SR();
-                sr.lang = 'ru-RU';
-                sr.continuous = true;
-                sr.interimResults = true;
-                let finalTranscript = '';
-                sr.onresult = ev => {
-                    let interim = '';
-                    for (let i = ev.resultIndex; i < ev.results.length; i += 1) {
-                        const chunk = ev.results[i][0]?.transcript || '';
-                        if (ev.results[i].isFinal) finalTranscript += chunk + ' ';
-                        else interim += chunk;
-                    }
-                    const full = (finalTranscript + interim).trim();
-                    if (full) recTextInp.value = full;
-                };
-                sr.onerror = () => {};
-                sr.start();
-                recRecognition = sr;
-            }
-        } catch {
-            // распознавание опционально
+        startBrowserRecognition(session);
+        if (session.recognition) startRecordingTimer(session);
+        if (!globalThis.MediaRecorder || !navigator.mediaDevices?.getUserMedia) {
+            recStatus.textContent = session.recognition ? 'Диктовка без записи звука.' : 'Запись звука недоступна. Можно ввести текст.';
+            return;
         }
+        recStatus.textContent = 'Ожидаю доступ к микрофону…';
         try {
-            if (navigator.mediaDevices?.getUserMedia && globalThis.MediaRecorder) {
-                recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-                recorder = new MediaRecorder(recStream);
-                recorder.ondataavailable = e => { if (e.data?.size) recChunks.push(e.data); };
-                recorder.start();
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            if (recording !== session || session.sending || session.atLimit) {
+                stopTracks(stream);
+                return;
             }
+            captureAudio(session, stream);
+            startRecordingTimer(session);
+            recBar.classList.add('svz-voice-rec-bar--recording');
+            recStatus.textContent = '';
         } catch {
-            // Если микрофон недоступен, пользователь всё равно может отправить голосовую заметку текстом
+            if (recording !== session || session.sending || session.atLimit) return;
+            stopAudioCapture(session);
+            recStatus.textContent = session.recognition ? 'Диктовка без записи звука.' : 'Микрофон недоступен. Можно отправить текст.';
         }
     });
 
-    recCancelBtn.addEventListener('click', () => stopRecorder(true));
+    recTextInp.addEventListener('input', event => {
+        if (event.isTrusted && recording) recording.edited = true;
+    });
+    recCancelBtn.addEventListener('click', () => {
+        cancelRecording();
+        micBtn.focus({ preventScroll: true });
+    });
+    lifetime.signal.addEventListener('abort', () => {
+        cancelRecording();
+        clearTimeout(recNoticeTimer);
+    }, { once: true });
+
     recSendBtn.addEventListener('click', async () => {
-        const text = recTextInp.value.trim() || 'Голосовое сообщение';
-        const hadRecorder = recorder && recorder.state !== 'inactive';
-        let blob = null;
-        if (hadRecorder) {
-            blob = await new Promise(resolve => {
-                recorder.onstop = () => resolve(recChunks.length ? new Blob(recChunks, { type: recorder?.mimeType || 'audio/webm' }) : null);
-                stopRecorder(false);
-            });
-        } else {
-            stopRecorder(false);
+        const session = recording;
+        if (!session || session.sending) return;
+        session.sending = true;
+        recSendBtn.disabled = true;
+        recTextInp.readOnly = true;
+        const config = session.edited ? undefined : sttConfig(recordingSettings());
+        recStatus.textContent = 'Завершаю запись…';
+        stopRecording(session);
+        const blob = session.audio ? await session.audio : undefined;
+        if (recording !== session) return;
+        let transcript;
+        const notices = [];
+        if (session.audioFailed) notices.push(recordingErrorMessage(blob));
+        if (config && blob) {
+            if (blob.size > MAX_TRANSCRIPTION_BYTES) {
+                notices.push('Запись слишком большая для распознавания по API.');
+            } else {
+                recStatus.textContent = 'Расшифровываю…';
+                transcript = await requestTranscription(blob, session.language?.code, config, session.controller.signal);
+                if (recording !== session) return;
+                if (!transcript) notices.push('Не удалось расшифровать запись по API.');
+            }
         }
+        if (!transcript && !session.edited && session.speechFinished) {
+            await session.speechFinished;
+            if (recording !== session) return;
+        }
+        const text = transcript || recTextInp.value.trim();
+        cancelRecording();
+        if (!blob && !notices.length) notices.push(text ? 'Звук не записан. Отправлен только текст.' : 'Звук не записан.');
+        if (notices.length) showRecordingNotice(notices.join(' '));
+        if (!blob && !text) return;
+        const voiceText = text || 'Голосовое сообщение';
         const previewUrl = blob ? URL.createObjectURL(blob) : undefined;
         if (previewUrl) blobUrls.push(previewUrl);
-        recBar.hidden = true;
-        row.hidden = false;
-        recTextInp.value = '';
-        recorder = null;
-        recChunks = [];
         sendDraft({
-            text,
-            voice: { text, blob, previewUrl, ext: blob?.type?.includes('ogg') ? 'ogg' : 'webm' },
+            text: voiceText,
+            voice: { text: voiceText, blob, previewUrl, ext: blob ? voiceNoteExtension(blob.type) : undefined },
         });
     });
     emojiBtn.addEventListener('click', () => { emojiPanel.hidden = !emojiPanel.hidden; });
@@ -1289,7 +1424,6 @@ export function openScreen(opts) {
     function destroy() {
         if (closed) return;
         closed = true;
-        stopRecorder(true);
         lifetime.abort();
         clearTimeout(presenceTimer);
         clearTimeout(moodTimer);
@@ -1370,7 +1504,7 @@ export function openScreen(opts) {
             refreshChoices();
             return;
         }
-        stopRecorder(true);
+        cancelRecording();
         row.hidden = true;
         lockedBar.textContent = msg;
         lockedBar.hidden = false;
@@ -1383,6 +1517,7 @@ export function openScreen(opts) {
         el: root, thread: opts.thread, addMessage, hasMessage, syncMessages, removeMessage, clearMessages,
         setState, setRead, setReplyPlaying, setTyping, setRetry,
         setChoicesEnabled, setStatus, setContactBanner, setInputLocked, showRelToast, scrollToEnd, close, setMood, setSpeakAvailable,
+        cancelRecording,
         signal: lifetime.signal, isOpen: () => !closed,
     };
     current = api;

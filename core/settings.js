@@ -8,6 +8,8 @@ export const LIMITS = Object.freeze({
     maxTokens: { min: 32, max: 4096 },
     photosPerDay: { min: 0, max: 50 },
     voicePerDay: { min: 0, max: 200 },
+    sttModel: 200,
+    sttLanguage: 64,
     replyWait: { min: 0, max: 15000 },
     gapMin: { min: 15, max: 1440 },
     gapMax: { min: 15, max: 2880 },
@@ -43,6 +45,8 @@ export const DEFAULTS = Object.freeze({
     ttsKeyBaseUrl: '',
     ttsRevision: '',
     ttsModel: '',
+    sttModel: '',
+    sttLanguage: '',
     voicePerDay: 20,
     defaultVoice: null,
     voices: Object.freeze({}),
@@ -97,6 +101,10 @@ function timeSetting(value, key) {
     return typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : DEFAULTS[key];
 }
 
+function boundedTextSetting(value, key) {
+    return typeof value === 'string' ? value.trim().slice(0, LIMITS[key]).trimEnd() : DEFAULTS[key];
+}
+
 // Возвращает новый объект: известные ключи проверены, битые заменены дефолтами, лишние отброшены.
 export function mergeSettings(raw) {
     const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -126,6 +134,8 @@ export function mergeSettings(raw) {
         ttsKeyBaseUrl: ttsKey ? keyBase : '',
         ttsRevision: validTtsRevision(r.ttsRevision) ? r.ttsRevision : DEFAULTS.ttsRevision,
         ttsModel: (typeof r.ttsModel === 'string' && r.ttsModel.trim()) || DEFAULTS.ttsModel,
+        sttModel: boundedTextSetting(r.sttModel, 'sttModel'),
+        sttLanguage: boundedTextSetting(r.sttLanguage, 'sttLanguage'),
         voicePerDay: numberSetting(r.voicePerDay, 'voicePerDay'),
         defaultVoice: voiceProfile(r.defaultVoice) ?? DEFAULTS.defaultVoice,
         voices: voiceProfiles(r.voices),

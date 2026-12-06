@@ -20,6 +20,7 @@ import { getRecentMap, markDialogRead, onRecentChanged } from './recents.js';
 import { showSplash } from './splash.js';
 import { playUiSound } from './sounds.js';
 import { showStoryNotification } from './notify-banner.js';
+import { getOpenScreen } from './screen.js';
 
 const OWN = 'data-svz-own';
 const DESKTOP_BP = 860;
@@ -231,9 +232,15 @@ export async function openHub(opts = {}) {
         return '';
     }
 
+    function cancelStageRecording() {
+        const screen = getOpenScreen();
+        if (screen && stageContent.contains(screen.el)) screen.cancelRecording();
+    }
+
     async function openStoryCheckpoint(ch, checkpoint = null) {
         const oldScreen = stageContent.querySelector('.svz-screen');
         const thread = activeThread;
+        cancelStageRecording();
         if (oldScreen) oldScreen.hidden = true;
         try {
             const restored = await restoreStoryCheckpoint(ch.avatar, checkpoint?.id, ch.name);
@@ -257,6 +264,7 @@ export async function openHub(opts = {}) {
             deathOverlay.replaceChildren();
             return;
         }
+        if (deathOverlay.hidden) cancelStageRecording();
         deathOverlay.hidden = false;
         deathOverlay.replaceChildren();
         const card = el('div', 'svz-death-card');
@@ -351,6 +359,7 @@ export async function openHub(opts = {}) {
     }
 
     function selectHostChar(avatar) {
+        cancelStageRecording();
         hostAvatar = avatar || null;
         charSheet.hidden = true;
         charPickerBtn.setAttribute('aria-expanded', 'false');
@@ -1619,6 +1628,7 @@ export async function openHub(opts = {}) {
     }
 
     function openStorySetup() {
+        cancelStageRecording();
         setupPane.hidden = false;
         placeholder.hidden = true;
         opts.onHideScreen?.();
@@ -1650,7 +1660,11 @@ export async function openHub(opts = {}) {
     }
 
     function setView(view) {
-        root.dataset.svzView = view === 'chat' ? 'chat' : 'list';
+        const nextView = view === 'chat' ? 'chat' : 'list';
+        if (nextView === 'list' && root.dataset.svzView === 'chat' && window.innerWidth < DESKTOP_BP) {
+            cancelStageRecording();
+        }
+        root.dataset.svzView = nextView;
     }
 
     function toggleSidebar(force) {
@@ -1668,7 +1682,9 @@ export async function openHub(opts = {}) {
             root.style.setProperty('--svz-vh', `${vv.height}px`);
             root.style.setProperty('--svz-vtop', `${vv.offsetTop}px`);
         }
-        root.dataset.svzDesktop = window.innerWidth >= DESKTOP_BP ? 'true' : 'false';
+        const desktop = window.innerWidth >= DESKTOP_BP;
+        if (!desktop && root.dataset.svzDesktop === 'true' && root.dataset.svzView === 'list') cancelStageRecording();
+        root.dataset.svzDesktop = String(desktop);
     }
 
     charPickerBtn.addEventListener('click', () => toggleCharPopover());
@@ -1807,6 +1823,7 @@ export async function openHub(opts = {}) {
     function close() {
         if (closed) return;
         closed = true;
+        cancelStageRecording();
         unsubRecent();
         unsubStory();
         unsubBusy();

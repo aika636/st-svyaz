@@ -12,7 +12,8 @@ const SHARED_SETTINGS = ['enabled', 'proactiveEnabled', 'proactiveChars', 'activ
 const NON_REQUEST_SETTINGS = ['notifications', ...MOOD_SETTINGS, ...BRIDGE_SETTINGS];
 const REQUEST_SETTINGS = [...SHARED_SETTINGS.filter(key => !NON_REQUEST_SETTINGS.includes(key)), 'extraPrompt'];
 const PENDING_SETTINGS = [...SHARED_SETTINGS, 'extraPrompt'];
-const VOICE_SETTINGS = ['voiceEnabled', 'ttsBaseUrl', 'ttsKey', 'ttsKeyBaseUrl', 'ttsModel', 'voicePerDay', 'defaultVoice', 'voices'];
+const VOICE_SETTINGS = ['voiceEnabled', 'ttsBaseUrl', 'ttsKey', 'ttsKeyBaseUrl', 'ttsModel', 'sttModel', 'sttLanguage',
+    'voicePerDay', 'defaultVoice', 'voices'];
 const VOICE_REVISION_KEY = 'svyaz-voice-settings-revision';
 const VOICE_SYNC_INTERVAL_MS = 250;
 const PENDING_SETTINGS_PREFIX = 'svyaz-pending-settings:';
@@ -173,11 +174,13 @@ function pendingSettingsPatch(saved) {
 
 export const proactiveSettingsKey = settings => JSON.stringify(REQUEST_SETTINGS.map(key => settings[key]));
 
-async function readSavedSettings() {
+async function readSavedSettings(signal) {
     const ctx = getCtx();
     await checkProactiveAccount(ctx);
+    if (signal?.aborted) throw signal.reason;
     const response = await fetch('/api/settings/get', {
-        method: 'POST', headers: ctx.getRequestHeaders(), body: '{}', cache: 'no-store', signal: AbortSignal.timeout(5_000),
+        method: 'POST', headers: ctx.getRequestHeaders(), body: '{}', cache: 'no-store',
+        signal: signal ?? AbortSignal.timeout(5_000),
     });
     if (!response.ok) throw new Error('не удалось перечитать настройки «Связи»');
     const { settings } = await response.json();
@@ -190,8 +193,9 @@ function savedVoicePatch(saved) {
     return Object.fromEntries([...VOICE_SETTINGS, 'ttsRevision'].map(key => [key, saved[key]]));
 }
 
-export async function refreshVoiceSettings() {
-    const saved = await readSavedSettings();
+export async function refreshVoiceSettings(signal) {
+    const saved = await readSavedSettings(signal);
+    if (signal?.aborted) throw signal.reason;
     const patch = savedVoicePatch(saved);
     if (!patch) throw new Error('не удалось подтвердить сохранение настроек голосовых');
     applyChangedSettings(patch);

@@ -6,8 +6,9 @@ export const SPEECH_PCM_SAMPLE_RATE = 24_000;
 const WAV_HEADER_BYTES = 44;
 const PCM_SAMPLE_BYTES = 2;
 const SPEECH_FILE_EXTENSIONS = ['mp3', 'wav'];
-const VOICE_NOTE_EXTENSIONS = ['webm', 'ogg', ...SPEECH_FILE_EXTENSIONS];
+const VOICE_NOTE_EXTENSIONS = ['webm', 'ogg', 'm4a', ...SPEECH_FILE_EXTENSIONS];
 const MAX_INPUT_CHARS = 500;
+const MAX_TRANSCRIPT_CHARS = 4000;
 const MAX_EMOTION_CHARS = 48;
 const FISH = /^fish-audio\//i;
 const ELEVEN_TAGS = /^elevenlabs\/eleven-v[34](?:-|:|$)/i;
@@ -67,6 +68,25 @@ export function speechEndpoint(baseUrl) {
     if (normalized) return normalized + '/audio/speech';
 }
 
+export function transcriptionEndpoint(baseUrl) {
+    const normalized = normalizeTtsBaseUrl(baseUrl);
+    if (normalized) return normalized + '/audio/transcriptions';
+}
+
+export function normalizeSpeechLanguage(language) {
+    try {
+        const locale = new Intl.Locale(trimmed(language).replace(/_/g, '-'));
+        if (!/^[a-z]{2,3}$/.test(locale.language)) return;
+        const code = locale.language.length === 2 ? locale.language : undefined;
+        return { tag: locale.baseName, code };
+    } catch { /* Некорректный языковой тег. */ }
+}
+
+export function transcriptionText(json) {
+    const text = trimmed(json?.text).replace(/[\s\p{Cc}]+/gu, ' ').trim();
+    return text.slice(0, MAX_TRANSCRIPT_CHARS).replace(/\p{Surrogate}$/u, '').trimEnd() || undefined;
+}
+
 export function voiceModel(settings, avatar) {
     const profile = Object.hasOwn(settings.voices, avatar) ? settings.voices[avatar] : settings.defaultVoice;
     return profile?.model || settings.ttsModel;
@@ -89,10 +109,21 @@ export function voiceConfig(settings, avatar) {
     const profile = Object.hasOwn(settings.voices, avatar) ? settings.voices[avatar] : settings.defaultVoice;
     const endpoint = speechEndpoint(settings.ttsBaseUrl);
     const model = profile?.model || settings.ttsModel;
-    const key = endpoint && settings.ttsKeyBaseUrl === normalizeTtsBaseUrl(settings.ttsBaseUrl) ? settings.ttsKey : '';
+    const config = profile && voiceApiConfig(settings, endpoint, model);
+    if (config) return { ...config, profile, limit: settings.voicePerDay };
+}
+
+export function sttConfig(settings) {
+    if (!settings.enabled) return;
+    return voiceApiConfig(settings, transcriptionEndpoint(settings.ttsBaseUrl), trimmed(settings.sttModel));
+}
+
+function voiceApiConfig(settings, endpoint, model) {
+    if (!endpoint || !model) return;
+    const key = (settings.ttsKeyBaseUrl === normalizeTtsBaseUrl(settings.ttsBaseUrl) && settings.ttsKey) || '';
     // Пустой ключ разрешён для пользовательского API. У OpenRouter авторизация обязательна.
-    if (!profile || !endpoint || !model || (!key && new URL(endpoint).hostname === 'openrouter.ai')) return;
-    return { endpoint, model, key, profile, limit: settings.voicePerDay };
+    if (!key && new URL(endpoint).hostname === 'openrouter.ai') return;
+    return { endpoint, model, key };
 }
 
 function limitVoiceText(text) {
@@ -168,6 +199,19 @@ export function voiceNoteFileName(id, extension) {
     if (VOICE_NOTE_EXTENSIONS.includes(extension)) return audioFileName(id, extension);
 }
 
+export function speechAudioExtension(type) {
+    const mime = type.split(';')[0].trim().toLowerCase();
+    if (['audio/mpeg', 'audio/x-mpeg', 'audio/mp3', 'audio/x-mp3'].includes(mime)) return 'mp3';
+    if (['audio/wav', 'audio/wave', 'audio/x-wav', 'audio/vnd.wave'].includes(mime)) return 'wav';
+}
+
+export function voiceNoteExtension(type) {
+    const mime = type.split(';')[0].trim().toLowerCase();
+    if (['audio/mp4', 'audio/m4a', 'audio/x-m4a', 'video/mp4'].includes(mime)) return 'm4a';
+    if (mime.endsWith('/ogg')) return 'ogg';
+    return speechAudioExtension(mime) ?? 'webm';
+}
+
 function matchingAudioUrl(value, id, origin, extensions, textHash) {
     if (!origin) return;
     for (const extension of extensions) {
@@ -185,7 +229,7 @@ export function voiceFileUrl(value, id, origin, textHash) {
 export function storedVoiceUrl(value, origin) {
     if (typeof value !== 'string' || value.trim() !== value || !origin) return;
     const path = value.startsWith(origin + '/') ? value.slice(origin.length) : value;
-    if (/^\/user\/files\/svyaz-[a-z\d_-]+\.(?:mp3|webm|ogg|wav)$/i.test(path)) return origin + path;
+    if (/^\/user\/files\/svyaz-[a-z\d_-]+\.(?:mp3|webm|ogg|wav|m4a)$/i.test(path)) return origin + path;
 }
 
 export function isSpeakableText(message) {

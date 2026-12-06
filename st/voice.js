@@ -1,10 +1,13 @@
-import { debitVoice, pcmToWav, voiceConfig, voiceFileName, voiceFileUrl, voiceNoteFileName, voiceRequest } from '../core/voice.js';
+import { debitVoice, pcmToWav, speechAudioExtension, sttConfig, transcriptionText, voiceConfig, voiceFileName, voiceFileUrl,
+    voiceNoteExtension, voiceNoteFileName, voiceRequest } from '../core/voice.js';
 import { accountKey, checkProactiveAccount } from './account.js';
 import { withBrowserLock } from './browser-lock.js';
 import { newMessageId } from './chatstore.js';
-import { getCtx, refreshVoiceSettings, voiceSettingsCurrent, log } from './ctx.js';
+import { getCtx, getSettings, refreshVoiceSettings, voiceSettingsCurrent, log } from './ctx.js';
 
 const SPEECH_TIMEOUT_MS = 60_000;
+const TRANSCRIPTION_TIMEOUT_MS = 30_000;
+export const MAX_TRANSCRIPTION_BYTES = 24 * 1024 * 1024;
 const UPLOAD_TIMEOUT_MS = 20_000;
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 const BASE64_CHUNK_BYTES = 8192;
@@ -44,12 +47,6 @@ export function voiceAvailable(settings, avatar) {
     }
 }
 
-function audioExtension(type) {
-    const mime = type.split(';')[0].trim().toLowerCase();
-    if (['audio/mpeg', 'audio/x-mpeg', 'audio/mp3', 'audio/x-mp3'].includes(mime)) return 'mp3';
-    if (['audio/wav', 'audio/wave', 'audio/x-wav', 'audio/vnd.wave'].includes(mime)) return 'wav';
-}
-
 export async function synthesizeSpeech(config, request) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), SPEECH_TIMEOUT_MS);
@@ -62,7 +59,7 @@ export async function synthesizeSpeech(config, request) {
         });
         if (!response.ok) throw new VoiceError(`API вернул HTTP ${response.status}.`);
         const type = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
-        const extension = audioExtension(type);
+        const extension = speechAudioExtension(type);
         const rawPcm = !extension && request.response_format === 'pcm'
             && ['', 'audio/pcm', 'audio/x-pcm', 'audio/raw', 'application/octet-stream'].includes(type);
         if (!extension && !rawPcm) {
@@ -83,6 +80,38 @@ export async function synthesizeSpeech(config, request) {
         throw new VoiceError('Не удалось получить аудио от API.');
     } finally {
         clearTimeout(timer);
+    }
+}
+
+export async function requestTranscription(blob, language, expected, signal) {
+    if (signal.aborted) return;
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal.addEventListener('abort', abort, { once: true });
+    const timer = setTimeout(abort, TRANSCRIPTION_TIMEOUT_MS);
+    const requestSignal = controller.signal;
+    try {
+        const saved = await refreshVoiceSettings(requestSignal);
+        const config = sttConfig(saved);
+        if (!config || !getSettings().enabled || !voiceSettingsCurrent(saved)
+            || config.endpoint !== expected.endpoint || config.key !== expected.key || config.model !== expected.model) return;
+        const body = new FormData();
+        body.append('file', blob, 'voice.' + voiceNoteExtension(blob.type));
+        body.append('model', config.model);
+        if (language) body.append('language', language);
+        const headers = config.key ? { Authorization: `Bearer ${config.key}` } : {};
+        if (requestSignal.aborted) return;
+        const response = await fetch(config.endpoint, {
+            method: 'POST', headers, body, signal: requestSignal,
+            redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store',
+        });
+        if (!response.ok) return;
+        const text = transcriptionText(await response.json());
+        if (!requestSignal.aborted) return text;
+    } catch { /* Пользователю показывается короткое сообщение без ответа сервера. */ }
+    finally {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', abort);
     }
 }
 
@@ -135,15 +164,14 @@ async function audioBase64(blob) {
 }
 
 export async function uploadVoice(id, blob, textHash) {
-    const extension = audioExtension(blob.type);
+    const extension = speechAudioExtension(blob.type);
     if (!extension) return;
     return uploadAudio(voiceFileName(id, extension, textHash), blob);
 }
 
 export async function uploadUserVoice(id, blob) {
     if (!blob) return null;
-    const mime = blob.type.split(';')[0].trim().toLowerCase();
-    const ext = audioExtension(mime) ?? (mime.endsWith('/ogg') ? 'ogg' : 'webm');
+    const ext = voiceNoteExtension(blob.type);
     const url = await uploadAudio(voiceNoteFileName(id, ext), blob);
     return url ? { url, ext } : null;
 }

@@ -85,7 +85,15 @@
                 <small id="svz_tts_key_hint">Хранится в настройках SillyTavern открытым текстом. Для API без авторизации оставьте пустым.</small>
                 <small id="svz_tts_key_status" role="status" hidden>Ключ сохранён</small>
                 <button type="button" class="menu_button" id="svz_remove_tts_key" hidden>Удалить ключ</button>
-                <label for="svz_tts_model">Модель</label>
+                <label for="svz_stt_model">Модель распознавания речи</label>
+                <input class="text_pole" type="text" id="svz_stt_model" spellcheck="false"
+                    aria-describedby="svz_stt_model_hint">
+                <small id="svz_stt_model_hint">Пусто — только распознавание браузера. С моделью запись отправляется на указанный адрес API.</small>
+                <label for="svz_stt_language">Язык распознавания</label>
+                <input class="text_pole" type="text" id="svz_stt_language" spellcheck="false" placeholder="Например, ru-RU"
+                    aria-describedby="svz_stt_language_hint">
+                <small id="svz_stt_language_hint">Пусто — язык браузера или страницы.</small>
+                <label for="svz_tts_model">Модель озвучки</label>
                 <input class="text_pole" type="text" id="svz_tts_model" spellcheck="false"
                     placeholder="vendor/model-name" aria-describedby="svz_tts_format_status">
                 <small id="svz_tts_format_status" role="status" hidden></small>
