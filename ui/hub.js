@@ -1118,7 +1118,7 @@ export async function openHub(opts = {}) {
         const row1 = el('div', 'svz-editor-grid2');
         row1.append(
             mkField('Название истории', sc.title, v => { sc.title = v; }, 'Например: Ночной звонок с трассы'),
-            mkField('Автор (вы с подругой)', sc.author, v => { sc.author = v; }, 'Слопи & ...'),
+            mkField('Автор', sc.author, v => { sc.author = v; }, 'Имя или ник'),
         );
         form.append(row1);
 
@@ -1332,7 +1332,7 @@ export async function openHub(opts = {}) {
                 return;
             }
             const descA = el('p', 'svz-setup-desc');
-            descA.textContent = 'Выбирайте готовые истории или создавайте свои с подругой: прописывайте персонажей, их стиль речи, завязки, повороты, улики и финалы, делитесь ими через JSON.';
+            descA.textContent = 'Выбирайте готовые истории или создавайте свои: прописывайте персонажей, их стиль речи, завязки, повороты, улики и финалы, делитесь ими через JSON.';
             const toolRow = el('div', 'svz-scenario-toolbar');
             const newScBtn = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
             newScBtn.textContent = '➕ Создать свою историю';
@@ -1353,7 +1353,7 @@ export async function openHub(opts = {}) {
                 const impBox = el('div', 'svz-side-card');
                 const impArea = el('textarea', 'svz-setup-textarea', {
                     rows: '4',
-                    placeholder: 'Вставьте JSON истории, полученный от подруги, или выберите .json файл…',
+                    placeholder: 'Вставьте JSON истории или выберите .json файл…',
                 });
                 const impActions = el('div', 'svz-side-row');
                 const fileInp = el('input', '', { type: 'file', accept: 'application/json,.json' });
@@ -1402,7 +1402,7 @@ export async function openHub(opts = {}) {
                 metaTag.textContent = `${genreMeta(sc.genre).name} · ${sc.characters.length} перс.`;
                 head.append(titleEl, metaTag);
                 const sub = el('div', 'svz-side-muted');
-                sub.textContent = `${sc.author}${sc.builtin ? ' · шаблон' : ' · своя история'}`;
+                sub.textContent = [sc.author, sc.builtin ? 'шаблон' : 'своя история'].filter(Boolean).join(' · ');
                 const sum = el('p', 'svz-scenario-summary');
                 sum.textContent = sc.summary || sc.hook || 'Авторский интерактивный сюжет';
 
@@ -1447,7 +1447,7 @@ export async function openHub(opts = {}) {
                     a.download = `${sc.id || 'story'}.json`;
                     a.click();
                     setTimeout(() => URL.revokeObjectURL(url), 1000);
-                    toast('info', 'Файл .json скачан — можно отправить подруге!');
+                    toast('info', 'Файл .json скачан — им можно поделиться.');
                 });
                 acts.append(playBtn, editBtn, expBtn);
                 if (!sc.builtin) {
