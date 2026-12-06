@@ -7,6 +7,9 @@ import { protectActiveChat, stopWatchingActiveChat } from './st/chat-guard.js';
 import { pokeCurrentCharacter, startProactive } from './st/proactive.js';
 import { initAccount } from './st/account.js';
 import { watchMoodActivity } from './st/mood.js';
+import { startMainChatBridge } from './st/main-chat-bridge.js';
+
+export { disableMainChatBridge, enableMainChatBridge } from './st/main-chat-bridge.js';
 
 const WAND_ID = 'svz_wand_item';
 const CHARACTER_ACTIONS = '#form_create .form_create_bottom_buttons_block';
@@ -87,6 +90,7 @@ async function init() {
             refreshVisibleSpeak(settings);
         });
         syncSettingsBetweenTabs();
+        startMainChatBridge(ctx);
         watchMoodActivity();
         startProactive();
         startStoryEventsLoop();

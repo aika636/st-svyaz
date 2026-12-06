@@ -11,6 +11,10 @@ const NUMBER_FIELDS = {
     photosPerDay: 'svz_photos_per_day',
     replyWait: 'svz_reply_wait',
 };
+const BRIDGE_NUMBERS = {
+    mainChatBridgeDepth: 'svz_main_chat_bridge_depth',
+    mainChatBridgeMessages: 'svz_main_chat_bridge_messages',
+};
 const PROACTIVE_NUMBERS = {
     gapMin: 'svz_gap_min',
     gapMax: 'svz_gap_max',
@@ -196,6 +200,30 @@ function bindAppearance(wrap) {
     refresh();
 }
 
+function bindMainChatBridge(wrap) {
+    const enabled = wrap.querySelector('#svz_main_chat_bridge');
+    const fields = Object.entries(BRIDGE_NUMBERS).map(([key, id]) => [key, wrap.querySelector(`#${id}`)]);
+
+    function refresh(settings = getSettings()) {
+        enabled.checked = settings.mainChatBridge;
+        for (const [key, input] of fields) {
+            if (document.activeElement !== input) input.value = settings[key];
+            input.disabled = !settings.mainChatBridge;
+        }
+    }
+
+    enabled.addEventListener('change', () => patchSettings({ mainChatBridge: enabled.checked }));
+    for (const [key, input] of fields) {
+        input.min = LIMITS[key].min;
+        input.max = LIMITS[key].max;
+        input.addEventListener('change', () => {
+            input.value = patchSettings({ [key]: input.valueAsNumber })[key];
+        });
+    }
+    onSettingsChanged(refresh);
+    refresh();
+}
+
 export async function mountSettingsPanel(onOpen, onResetMemory, onReconcile) {
     const host = document.getElementById('extensions_settings');
     if (!host || host.querySelector('.svz-settings')) return;
@@ -214,6 +242,7 @@ export async function mountSettingsPanel(onOpen, onResetMemory, onReconcile) {
         const memory = wrap.querySelector('#svz_memory_enabled');
         memory.checked = s.memoryEnabled;
         memory.addEventListener('change', () => patchSettings({ memoryEnabled: memory.checked }));
+        bindMainChatBridge(wrap);
         const imageMode = wrap.querySelector('#svz_image_mode');
         imageMode.value = s.imageMode;
         imageMode.addEventListener('change', () => patchSettings({ imageMode: imageMode.value }));

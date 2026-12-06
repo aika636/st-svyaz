@@ -230,16 +230,27 @@ export function canStartStoryEvent(story, { reason, now, hidden, history, limit 
     return lastActivityAt > 0 && now - lastActivityAt >= story.autoNpcSilenceMin * MINUTE_MS;
 }
 
+export function storyPromptFields(story) {
+    return {
+        mode: story?.mode === 'story' ? 'story' : 'normal',
+        playerDead: story?.playerDead === true,
+        title: readText(story?.title),
+        chapter: Math.max(1, Math.min(999, Math.trunc(readNumber(story?.chapter, 1)))),
+        chapterTitle: readText(story?.chapterTitle),
+        objective: readText(story?.objective),
+    };
+}
+
 export function normalizeStory(raw, avatar = '', charName = '') {
     const base = emptyStory(avatar, charName);
     if (!isRecord(raw)) return base;
     const out = storyFields(raw, base);
+    Object.assign(out, storyPromptFields(out));
     out.avatar = base.avatar || readText(out.avatar);
     out.charName = base.charName || readText(out.charName);
-    out.mode = out.mode === 'story' ? 'story' : 'normal';
     const genre = genreMeta(out.genre);
     out.genre = genre.id === 'normal' && out.genre !== 'normal' ? base.genre : genre.id;
-    for (const key of ['scenarioId', 'title', 'hook', 'objective', 'chapterTitle', 'nextHint', 'deathTitle', 'deathReason', 'gmNotes']) {
+    for (const key of ['scenarioId', 'hook', 'nextHint', 'deathTitle', 'deathReason', 'gmNotes']) {
         out[key] = readText(out[key]);
     }
     out.restorationId = readText(out.restorationId);
@@ -252,8 +263,6 @@ export function normalizeStory(raw, avatar = '', charName = '') {
                 : { attemptId: entry.attemptId, startedAt: entry.startedAt };
         }) : [];
     out.lethalMode = out.lethalMode !== false;
-    out.playerDead = out.playerDead === true;
-    out.chapter = Math.max(1, Math.min(999, Math.trunc(readNumber(out.chapter, base.chapter))));
     out.tension = Math.max(0, Math.min(100, readNumber(out.tension, base.tension)));
     out.autoNpcEvents = out.autoNpcEvents !== false;
     out.suggestReplies = out.suggestReplies !== false;

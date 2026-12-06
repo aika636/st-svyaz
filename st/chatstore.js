@@ -33,9 +33,24 @@ const draftsByAvatar = new Map();
 const openingByAvatar = new Map();
 const cacheKey = (avatar, file) => JSON.stringify([avatar, file]);
 const messageListeners = new Set();
+const writeListeners = new Set();
 
 export function onConversationMessage(listener) {
     messageListeners.add(listener);
+}
+
+export function onConversationWritten(listener) {
+    writeListeners.add(listener);
+}
+
+function conversationWritten(snapshot) {
+    for (const listener of writeListeners) {
+        try {
+            listener(snapshot);
+        } catch {
+            warn('не удалось отправить сигнал о записи переписки');
+        }
+    }
 }
 
 function messageWritten(avatar) {
@@ -59,12 +74,14 @@ export function newMessageId() {
     return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-async function post(url, body, onUncertain) {
+async function post(url, body, { onUncertain, signal } = {}) {
+    signal?.throwIfAborted();
     const options = {
         method: 'POST',
         headers: getCtx().getRequestHeaders(),
         body: JSON.stringify(body),
         cache: 'no-cache',
+        ...(signal && { signal }),
     };
     let response;
     try {
@@ -92,8 +109,8 @@ class ChatListError extends Error {
     }
 }
 
-async function listFiles(avatar, { allowMissing = false } = {}) {
-    const chats = await post('/api/characters/chats', { avatar_url: avatar, simple: true });
+async function listFiles(avatar, { allowMissing = false, signal } = {}) {
+    const chats = await post('/api/characters/chats', { avatar_url: avatar, simple: true }, { signal });
     if (!Array.isArray(chats)) {
         // ST 1.19 возвращает этот ответ и для отсутствующей папки, и при сбое чтения.
         if (allowMissing && chats?.error === true) return [];
@@ -102,14 +119,26 @@ async function listFiles(avatar, { allowMissing = false } = {}) {
     return chats.map(chat => chat?.file_id).filter(isSvyazFileName).sort();
 }
 
-const readFile = async (avatar, file) => splitChat(await post('/api/chats/get', { avatar_url: avatar, file_name: file }));
+async function readFile(avatar, file, signal) {
+    const data = await post('/api/chats/get', { avatar_url: avatar, file_name: file }, { signal });
+    if (signal && !Array.isArray(data)) throw new Error('некорректный ответ при чтении переписки');
+    return splitChat(data);
+}
 
 function withWriteLock(avatar, write) {
     return withBrowserLock(`svyaz-chat:${avatar}`, 'writes', write);
 }
 
+function fileWasReplaced(header, freshHeader) {
+    const previousIntegrity = header.chat_metadata.integrity;
+    const freshIntegrity = freshHeader.chat_metadata.integrity;
+    return (header.create_date && freshHeader.create_date && header.create_date !== freshHeader.create_date)
+        || (previousIntegrity && freshIntegrity && previousIntegrity !== freshIntegrity);
+}
+
 function conversationFor(avatar, file, chat) {
     let { header, messages, hasFile = true } = chat;
+    let fileReplaced = false;
     let unsaved = [];
     let queue = Promise.resolve();
     let operations = 0;
@@ -146,6 +175,14 @@ function conversationFor(avatar, file, chat) {
         }
     }
 
+    function snapshot() {
+        return hasFile ? { avatar, file, header, messages } : null;
+    }
+
+    function notifyWrite() {
+        if (writeListeners.size) conversationWritten(snapshot());
+    }
+
     async function writeFile(prepare, { onUncertain, requireIdle = false } = {}) {
         const [opened, sending] = await Promise.all([
             fileIsOpenInTavern({ file, avatar }),
@@ -165,11 +202,12 @@ function conversationFor(avatar, file, chat) {
         }
         await post('/api/chats/save', {
             avatar_url: avatar, file_name: file, chat: [nextHeader, ...nextMessages], force: true,
-        }, onUncertain);
+        }, { onUncertain });
         hasFile = true;
         forgetDraft();
         header = nextHeader;
         messages = nextMessages;
+        notifyWrite();
         return true;
     }
 
@@ -218,6 +256,7 @@ function conversationFor(avatar, file, chat) {
             const confirmedIds = pending.filter(entry => !remaining.has(entry) && recorded.has(messageId(entry.message)))
                 .map(entry => messageId(entry.message));
             const confirmedMessages = confirmedIds.map(id => recorded.get(id));
+            if (!writable.length && confirmedIds.length) notifyWrite();
             if (writable.length) messageWritten(avatar);
             return { confirmedIds, confirmedMessages };
         });
@@ -259,18 +298,23 @@ function conversationFor(avatar, file, chat) {
         unsaved = unsaved.filter(entry => !savedIds.has(messageId(entry.message)));
     }
 
-    async function refresh({ chooseName = false, findExisting = false, allowMissing = true } = {}) {
+    async function refresh({ chooseName = false, findExisting = false, allowMissing = true, requireSameFile = false, signal } = {}) {
+        signal?.throwIfAborted();
         if (hasFile) {
-            const fresh = await readFile(avatar, file);
+            const fresh = await readFile(avatar, file, signal);
             if (!hasSvyazMark(fresh.header)) return false;
+            // Фоновое перечитывание может заметить замену раньше, чем пользователь запросит удаление.
+            if (fileWasReplaced(header, fresh.header)) fileReplaced = true;
+            if (requireSameFile && fileReplaced) return false;
             useFile(file, fresh);
             return true;
         }
         if (!unsaved.length && !findExisting) return true;
-        const listed = new Set(await listFiles(avatar, { allowMissing }));
+        const listed = new Set(await listFiles(avatar, { allowMissing, signal }));
         for (const candidate of listed) {
-            const fresh = await readFile(avatar, candidate);
+            const fresh = await readFile(avatar, candidate, signal);
             if (hasSvyazMark(fresh.header)) {
+                if (requireSameFile) return false;
                 useFile(candidate, fresh);
                 return true;
             }
@@ -279,7 +323,7 @@ function conversationFor(avatar, file, chat) {
         for (let suffix = 1; ; suffix += 1) {
             const candidate = suffix === 1 ? firstName : `${firstName} (${suffix})`;
             if (listed.has(candidate)) continue;
-            const fresh = await readFile(avatar, candidate);
+            const fresh = await readFile(avatar, candidate, signal);
             if (hasSvyazMark(fresh.header)) {
                 useFile(candidate, fresh);
                 return true;
@@ -429,6 +473,7 @@ function conversationFor(avatar, file, chat) {
                 if (!written || !await refresh().catch(() => false)) throw error;
                 const freshIds = new Set(messages.map(messageId));
                 if (!written.every(message => freshIds.has(messageId(message)))) throw error;
+                notifyWrite();
             }
             const writtenIds = new Set(written.map(messageId));
             const recorded = messages.filter(message => writtenIds.has(messageId(message)));
@@ -731,11 +776,19 @@ function conversationFor(avatar, file, chat) {
         });
     }
 
+    async function refreshBeforeDeletion() {
+        checkActiveFile();
+        if (!await refresh({ findExisting: true, requireSameFile: true })) {
+            const message = 'удаление отменено: файл переписки изменился';
+            warn(message);
+            throw new Error(message);
+        }
+        checkActiveFile();
+    }
+
     function deleteMessage(id) {
         return enqueue(() => withWriteLock(avatar, async () => {
-            checkActiveFile();
-            await refresh({ findExisting: true });
-            checkActiveFile();
+            await refreshBeforeDeletion();
             unsaved = unsaved.filter(entry => messageId(entry.message) !== id);
             const nextMessages = typeof id === 'number'
                 ? messages.filter((_, index) => index !== id)
@@ -750,9 +803,7 @@ function conversationFor(avatar, file, chat) {
 
     function clearMessages() {
         return enqueue(() => withWriteLock(avatar, async () => {
-            checkActiveFile();
-            await refresh({ findExisting: true });
-            checkActiveFile();
+            await refreshBeforeDeletion();
             unsaved = [];
             if (hasFile) {
                 const svyaz = { ...header.chat_metadata.svyaz, summaryResetId: newMessageId() };
@@ -899,6 +950,7 @@ function conversationFor(avatar, file, chat) {
 
     const conversation = {
         acquire,
+        snapshot,
         refresh(options) {
             return enqueue(() => refresh(options));
         },
@@ -907,27 +959,32 @@ function conversationFor(avatar, file, chat) {
 }
 
 // Каждое открытие перечитывает файл после всех отправок, поставленных в его очередь.
-async function loadConversation(character) {
+async function loadConversation(character, signal) {
     const avatar = character.avatar;
     const draft = draftsByAvatar.get(avatar);
     if (draft) {
-        if (await draft.refresh({ allowMissing: false })) return draft;
+        if (await draft.refresh({ allowMissing: false, findExisting: Boolean(signal), signal })) return draft;
         if (draftsByAvatar.get(avatar) === draft) draftsByAvatar.delete(avatar);
     }
-    for (const file of await listFiles(avatar)) {
+    for (const file of await listFiles(avatar, { signal })) {
         const key = cacheKey(avatar, file);
         const cached = conversations.get(key);
         if (cached) {
-            if (await cached.refresh()) return cached;
+            if (await cached.refresh({ signal })) return cached;
             conversations.delete(key);
             continue;
         }
-        const chat = await readFile(avatar, file);
+        const chat = await readFile(avatar, file, signal);
         if (!hasSvyazMark(chat.header)) continue;
         return conversationFor(avatar, file, chat);
     }
 
     return null;
+}
+
+export async function readConversationSnapshot(character, signal) {
+    const conversation = await loadConversation(character, signal);
+    return conversation?.snapshot() ?? null;
 }
 
 function draftConversation(character) {

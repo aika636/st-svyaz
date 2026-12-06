@@ -24,6 +24,18 @@
             <label for="svz_summary_every">Новых сообщений вне окна для обновления памяти</label>
             <input class="text_pole" type="number" id="svz_summary_every" inputmode="numeric">
             <button type="button" class="menu_button svz-reset-memory" id="svz_reset_memory">Сбросить память</button>
+            <fieldset class="svz-main-chat-bridge">
+                <legend>Основной чат</legend>
+                <label class="checkbox_label">
+                    <input type="checkbox" id="svz_main_chat_bridge" aria-describedby="svz_main_chat_bridge_hint">
+                    <span>Передавать переписку в основной чат</span>
+                </label>
+                <small id="svz_main_chat_bridge_hint">Текст переписки попадает в промпт обычного чата этого персонажа.</small>
+                <label for="svz_main_chat_bridge_depth">Глубина вставки в историю чата</label>
+                <input class="text_pole" type="number" id="svz_main_chat_bridge_depth" min="0" max="20" inputmode="numeric">
+                <label for="svz_main_chat_bridge_messages">Последних сообщений из переписки</label>
+                <input class="text_pole" type="number" id="svz_main_chat_bridge_messages" min="0" max="40" inputmode="numeric">
+            </fieldset>
             <label for="svz_image_mode">Фото пользователя для модели</label>
             <select class="text_pole" id="svz_image_mode">
                 <option value="inline">Фото, если поддерживается</option>

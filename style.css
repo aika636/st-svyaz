@@ -1455,6 +1455,7 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
 
 .svz-settings :is(.text_pole, .svz-reset-memory) { box-sizing: border-box; max-width: 100%; min-height: 44px; }
 .svz-settings .svz-reset-memory { display: block; }
+.svz-main-chat-bridge { display: grid; min-inline-size: 0; }
 .svz-settings .checkbox_label {
     display: flex;
     align-items: center;
