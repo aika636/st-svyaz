@@ -121,8 +121,8 @@ export function sttConfig(settings) {
 function voiceApiConfig(settings, endpoint, model) {
     if (!endpoint || !model) return;
     const key = (settings.ttsKeyBaseUrl === normalizeTtsBaseUrl(settings.ttsBaseUrl) && settings.ttsKey) || '';
-    // Пустой ключ разрешён для пользовательского API. У OpenRouter авторизация обязательна.
-    if (!key && new URL(endpoint).hostname === 'openrouter.ai') return;
+    // Без ключа — только локальный API (http на localhost или 127.0.0.1).
+    if (!key && new URL(endpoint).protocol === 'https:') return;
     return { endpoint, model, key };
 }
 
