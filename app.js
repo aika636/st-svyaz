@@ -2,7 +2,7 @@ import { createMessage, messageId, sameMessageView } from './core/message.js';
 import { buildPrompt, recentHistory } from './core/prompt.js';
 import { lastUnreadOutgoing, readUpTo } from './core/read.js';
 import { parseReplyParts, replySchedule } from './core/reply.js';
-import { parseMainStoryReply } from './core/story.js';
+import { npcMessageBlockReason, parseMainStoryReply, matchesCallStory } from './core/story.js';
 import { photoAttemptActive, PHOTO_ATTEMPT_MS } from './core/character-photo.js';
 import { generatedPhotoUrl } from './core/image-path.js';
 import { voiceAttemptActive, voiceConfig, VOICE_ATTEMPT_MS } from './core/voice.js';
@@ -364,7 +364,7 @@ async function requestBubbles(conv, character, history, { replyTo, snapshot, sig
         const ctx = getCtx();
         const relHint = relationshipPromptHint(conv.avatar);
         const story = getStory(character.avatar, character.name);
-        storyReply = story.mode === 'story' && !story.playerDead;
+        storyReply = story.mode === 'story' && !story.playerDead && !story.ending;
         suggestReplies = storyReplyChoicesEnabled(story);
         const options = { ...promptOptions, mood: hint, relationship: relHint,
             suggestReplies,
@@ -745,7 +745,7 @@ function npcBannerAndLock(npc, ch) {
 }
 
 function storyReplyChoicesEnabled(story) {
-    return story.mode === 'story' && story.suggestReplies && !story.playerDead;
+    return story.mode === 'story' && story.suggestReplies && !story.playerDead && !story.ending;
 }
 
 function watchReplyChoices(screen, character, npcId = null) {
@@ -755,6 +755,9 @@ function watchReplyChoices(screen, character, npcId = null) {
         const canReply = !npcId || Boolean(npc && npc.state !== 'dead' && npc.state !== 'blocked');
         const savedMessage = npcId ? npc?.messages.at(-1) ?? null : undefined;
         screen.setChoicesEnabled(storyReplyChoicesEnabled(story) && canReply, savedMessage);
+        if (npcId && story.graph && (story.ending || story.playerDead)) {
+            screen.setInputLocked(npcMessageBlockReason(story, npc));
+        }
     });
     screen.signal.addEventListener('abort', unsubscribe, { once: true });
 }
@@ -841,7 +844,7 @@ async function startPhoneCall({ ch, npc = null, direction = 'outgoing', openingL
     if (activeCallOverlay?.isOpen()) return;
 
     const storySnap = getStory(ch.avatar, ch.name);
-    if (storySnap.playerDead) return;
+    if (storySnap.playerDead || storySnap.ending) return;
     if (npc) {
         npc = storySnap.npcs.find(contact => contact.id === npc.id);
         if (!npc || (direction === 'incoming' && (npc.state === 'dead' || npc.state === 'blocked'))) return;
@@ -862,13 +865,30 @@ async function startPhoneCall({ ch, npc = null, direction = 'outgoing', openingL
         ? visibleConversation.conversation.views()
         : [];
 
+    const callStory = { restorationId: storySnap.restorationId, sceneId: storySnap.sceneId, chapter: storySnap.chapter };
+
+    function currentCallStory() {
+        const story = getStory(ch.avatar, ch.name);
+        if (story.playerDead || story.ending || !matchesCallStory(story, callStory)) return null;
+        return story;
+    }
+
     async function speakPacket(overlay, packet) {
-        if (!overlay.isOpen() || !packet?.reply) return;
+        if (!overlay.isOpen()) return;
+        if (!packet) {
+            overlay.close(true);
+            return;
+        }
+        if (!packet.reply) return;
         const updatedStory = await applyCallOutcomeToStory(ch.avatar, npc?.id || null, packet, ch.name, {
+            ...callStory,
             privateReply: npc?.knowsMainChat,
-            restorationId: storySnap.restorationId,
         });
-        if (!updatedStory || !overlay.isOpen()) return;
+        if (!overlay.isOpen()) return;
+        if (!updatedStory) {
+            overlay.close(true);
+            return;
+        }
         callHistory.push({ from: 'bot', text: packet.reply });
         overlay.addLine('bot', packet.reply, 'tts');
 
@@ -913,6 +933,11 @@ async function startPhoneCall({ ch, npc = null, direction = 'outgoing', openingL
         direction,
         onRedial: () => void startPhoneCall({ ch, npc, direction: 'outgoing', attempt: attempt + 1 }),
         onAccept: async ov => {
+            const story = currentCallStory();
+            if (!story) {
+                ov.close(true);
+                return;
+            }
             try {
                 if (openingLine) {
                     await speakPacket(ov, {
@@ -926,7 +951,7 @@ async function startPhoneCall({ ch, npc = null, direction = 'outgoing', openingL
                 const packet = await requestCallTurn({
                     character: ch,
                     npc,
-                    story: storySnap,
+                    story,
                     mainViews: mainViewsSnap,
                     callHistory,
                     isOpening: true,
@@ -939,6 +964,11 @@ async function startPhoneCall({ ch, npc = null, direction = 'outgoing', openingL
             }
         },
         onUserSpeak: async (userText, via, ov) => {
+            const story = currentCallStory();
+            if (!story) {
+                ov.close(true);
+                return;
+            }
             currentSpeech?.stop?.();
             callHistory.push({ from: 'user', text: userText });
             ov.addLine('user', userText, via === 'mic' ? 'mic' : 'text');
@@ -947,7 +977,7 @@ async function startPhoneCall({ ch, npc = null, direction = 'outgoing', openingL
                 const packet = await requestCallTurn({
                     character: ch,
                     npc,
-                    story: getStory(ch.avatar, ch.name),
+                    story,
                     mainViews: mainViewsSnap,
                     callHistory,
                     userLine: userText,
@@ -971,18 +1001,17 @@ async function startPhoneCall({ ch, npc = null, direction = 'outgoing', openingL
             const logText = `📞 Звонок (${duration || '0:01'})\n${lines.join('\n')}`;
 
             if (npc) {
-                const saved = await appendNpcCallLog(ch.avatar, npc.id, logText, ch.name, {
-                    restorationId: storySnap.restorationId,
-                });
+                const saved = await appendNpcCallLog(ch.avatar, npc.id, logText, ch.name, callStory);
                 if (!saved) return;
                 const active = activeNpcThread(ch.avatar);
                 if (active?.npcId !== npc.id) return;
                 const current = getStory(ch.avatar, ch.name);
-                if (current.restorationId !== saved.restorationId) return;
+                if (!matchesCallStory(current, callStory)) return;
                 const log = saved.npcs.find(contact => contact.id === npc.id)?.messages.at(-1);
                 const message = current.npcs.find(contact => contact.id === npc.id)?.messages.find(entry => entry.id === log?.id);
                 if (message) active.screen.addMessage(message);
             } else if (visibleConversation?.avatar === ch.avatar) {
+                if (storySnap.graph && !matchesCallStory(getStory(ch.avatar, ch.name), callStory)) return;
                 const conv = visibleConversation.conversation;
                 const scr = visibleConversation.screen;
                 try {
@@ -1137,7 +1166,7 @@ function openNpcConversation(ch, npcId) {
         choicesEnabled: storyReplyChoicesEnabled(story),
         savedChoiceMessage: npc.messages.at(-1) ?? null,
         contactBanner: initialMeta.banner,
-        inputLockedReason: initialMeta.lockedReason,
+        inputLockedReason: story.ending ? npcMessageBlockReason(story, npc) : initialMeta.lockedReason,
         container: hub?.isOpen() ? hub.stageEl() : undefined,
         onBack: hub?.isOpen() ? () => hub.toggleSidebar() : undefined,
         onCloseApp: hub?.isOpen() ? () => hub.close() : undefined,
@@ -1201,10 +1230,10 @@ function openNpcConversation(ch, npcId) {
                 scr.setStatus(curNpc.status || 'в сети');
                 const meta = npcBannerAndLock(curNpc, ch);
                 scr.setContactBanner?.(meta.banner);
-                scr.setInputLocked?.(meta.lockedReason);
+                scr.setInputLocked?.(res.story?.ending ? npcMessageBlockReason(res.story, curNpc) : meta.lockedReason);
             }
-            if (res?.taskCompleted) playUiSound(getSettings().uiTheme, 'task_done', getSettings().uiSounds);
-            if (res?.story?.playerDead) playUiSound(getSettings().uiTheme, 'death', getSettings().uiSounds);
+            if (res?.taskCompleted || res?.counterChanges?.length) playUiSound(getSettings().uiTheme, 'task_done', getSettings().uiSounds);
+            if (res?.story?.playerDead || res?.story?.ending?.death) playUiSound(getSettings().uiTheme, 'death', getSettings().uiSounds);
 
             if (res?.added?.length) {
                 await deliverNpcBurst(scr, res.added, ch, npcId);
@@ -1212,7 +1241,7 @@ function openNpcConversation(ch, npcId) {
                 toast('info', `${curNpc?.name || npc.name}: прочитано, без ответа.`);
             }
 
-            if (res?.packet?.triggerCall && !res?.story?.playerDead && curNpc?.state !== 'dead' && curNpc?.state !== 'blocked') {
+            if (res?.packet?.triggerCall && !res?.story?.graph && !res?.story?.playerDead && curNpc?.state !== 'dead' && curNpc?.state !== 'blocked') {
                 setTimeout(() => {
                     void startPhoneCall({
                         ch,

@@ -1,6 +1,7 @@
 // Авторские и пользовательские сюжетные сценарии: схема, встроенные истории, импорт/экспорт JSON и сборка сюжета.
 import { emptyStory, createCheckpoint, genreMeta } from './story.js';
 import { normalizeReplyChoices } from './reply-choices.js';
+import { normalizeScenarioVoice, normalizeStoryGraph, STORY_GRAPH_VERSION } from './story-graph.js';
 
 export const SCENARIO_SCHEMA_VERSION = 1;
 
@@ -45,10 +46,18 @@ export function normalizeScenario(raw = {}) {
     const id = text(src.id) || `sc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const requestedGenre = genreMeta(text(src.genre));
     const genre = requestedGenre.id === 'normal' ? genreMeta(DEFAULT_SCENARIO_GENRE) : requestedGenre;
+    const isGraph = src.version === STORY_GRAPH_VERSION;
+    if (isGraph) validateScenarioCharacters(src.characters);
     const chars = Array.isArray(src.characters) ? src.characters.map(normalizeScenarioCharacter) : [];
-    return {
+    if (isGraph) {
+        chars.forEach((character, i) => {
+            character.voice = normalizeScenarioVoice(src.characters[i]?.voice, `characters[${i}].voice`);
+        });
+        validateCharacterIds(chars);
+    }
+    const normalized = {
         id,
-        version: SCENARIO_SCHEMA_VERSION,
+        version: isGraph ? STORY_GRAPH_VERSION : SCENARIO_SCHEMA_VERSION,
         builtin: Boolean(src.builtin),
         title: text(src.title) || 'Новая история',
         author: typeof src.author === 'string' ? text(src.author) : '',
@@ -66,7 +75,10 @@ export function normalizeScenario(raw = {}) {
         endings: cleanStrList(src.endings),
         characters: chars,
         updatedAt: Number(src.updatedAt) || Date.now(),
+        ...(isGraph && normalizeStoryGraph(src, chars.map(character => character.id))),
     };
+    if (isGraph) validateScenarioSize(JSON.stringify(normalized));
+    return normalized;
 }
 
 export function createEmptyScenario() {
@@ -266,22 +278,29 @@ export const BUILTIN_SCENARIOS = Object.freeze([
 export function buildStoryFromScenario(scenarioRaw, avatar = '', charName = '') {
     const sc = normalizeScenario(scenarioRaw);
     const st = emptyStory(avatar, charName);
+    const isGraph = sc.version === STORY_GRAPH_VERSION;
+    if (isGraph) {
+        const { counters, signals, start, scenes, anywhere } = sc;
+        st.graph = { counters, signals, start, scenes, anywhere };
+        st.version = STORY_GRAPH_VERSION;
+        st.autoNpcEvents = false;
+    }
     st.mode = 'story';
     st.scenarioId = sc.id;
     st.genre = sc.genre;
     st.title = sc.title;
-    st.hook = sc.hook || sc.summary;
+    st.hook = isGraph ? sc.hook : sc.hook || sc.summary;
     st.objective = sc.objective || sc.tasks[0] || '';
     st.chapter = 1;
     st.chapterTitle = sc.chapterTitle || 'Глава 1';
     st.nextHint = sc.nextHint || '';
     st.lethalMode = sc.lethalMode !== false;
-    st.twists = [...sc.twists];
-    st.endings = [...sc.endings];
+    st.twists = isGraph ? [] : [...sc.twists];
+    st.endings = isGraph ? [] : [...sc.endings];
     st.gmNotes = [
         sc.summary ? `Суть: ${sc.summary}` : '',
-        sc.twists.length ? `Повороты: ${sc.twists.join(' -> ')}` : '',
-        sc.endings.length ? `Финалы: ${sc.endings.join(' / ')}` : '',
+        st.twists.length ? `Повороты: ${st.twists.join(' -> ')}` : '',
+        st.endings.length ? `Финалы: ${st.endings.join(' / ')}` : '',
     ].filter(Boolean).join('\n');
     st.tasks = sc.tasks.map((t, i) => ({ id: `sc_task_${i}`, text: t, done: false }));
     st.clues = sc.clues.map((c, i) => ({ id: `sc_clue_${i}`, text: c }));
@@ -305,9 +324,10 @@ export function buildStoryFromScenario(scenarioRaw, avatar = '', charName = '') 
             secret: ch.secret,
             speechStyle: ch.speechStyle,
             willingness: ch.willingness,
+            ...(isGraph && { voice: ch.voice }),
             lastIgnored: false,
             ignoredReason: '',
-            knowsMainChat: ch.knowsMainChat,
+            knowsMainChat: !isGraph && ch.knowsMainChat,
             state: 'active',
             stateReason: '',
             color: ch.color || NPC_COLORS[idx % NPC_COLORS.length],
@@ -317,12 +337,38 @@ export function buildStoryFromScenario(scenarioRaw, avatar = '', charName = '') 
         };
     });
     st.updatedAt = now;
-    return createCheckpoint(st, `Глава 1 · ${st.chapterTitle || st.title}`);
+    return createCheckpoint(st, isGraph ? '' : `Глава 1 · ${st.chapterTitle || st.title}`);
 }
 
 export function exportScenarioJson(scenario) {
     const clean = normalizeScenario({ ...scenario, builtin: false });
-    return JSON.stringify(clean, null, 2);
+    const formatted = JSON.stringify(clean, null, 2);
+    return clean.version === STORY_GRAPH_VERSION && exceedsScenarioSize(formatted) ? JSON.stringify(clean) : formatted;
+}
+
+function exceedsScenarioSize(json) {
+    return json && (json.length > MAX_SCENARIO_BYTES || new TextEncoder().encode(json).length > MAX_SCENARIO_BYTES);
+}
+
+export function validateScenarioByteLength(byteLength) {
+    if (byteLength > MAX_SCENARIO_BYTES) throw new Error(`Размер файла истории превышает ${MAX_SCENARIO_BYTES / 1024} КиБ.`);
+}
+
+function validateScenarioSize(json = '') {
+    validateScenarioByteLength(json.length);
+    validateScenarioByteLength(new TextEncoder().encode(json).length);
+}
+
+function validateScenarioCharacters(characters) {
+    if (!Array.isArray(characters) || !characters.length || characters.some(character => !text(character?.name))) {
+        throw new Error('В истории должен быть хотя бы один персонаж, и у каждого должно быть имя.');
+    }
+}
+
+function validateCharacterIds(characters) {
+    if (new Set(characters.map(character => character.id)).size !== characters.length) {
+        throw new Error('У персонажей истории должны быть разные идентификаторы.');
+    }
 }
 
 export function importScenarioJson(rawText) {
@@ -332,9 +378,7 @@ export function importScenarioJson(rawText) {
     } catch {
         throw new Error('Некорректный JSON файла истории.');
     }
-    if (json && (json.length > MAX_SCENARIO_BYTES || new TextEncoder().encode(json).length > MAX_SCENARIO_BYTES)) {
-        throw new Error(`Размер файла истории превышает ${MAX_SCENARIO_BYTES / 1024} КиБ.`);
-    }
+    validateScenarioSize(json);
     let parsed;
     try {
         parsed = JSON.parse(json);
@@ -344,20 +388,16 @@ export function importScenarioJson(rawText) {
     if (!text(parsed?.title)) {
         throw new Error('В истории должно быть хотя бы название ("title").');
     }
-    if (parsed.version != null && parsed.version !== SCENARIO_SCHEMA_VERSION) {
+    if (parsed.version != null && parsed.version !== SCENARIO_SCHEMA_VERSION && parsed.version !== STORY_GRAPH_VERSION) {
         throw new Error('Версия формата файла истории не поддерживается.');
     }
-    if (!Array.isArray(parsed.characters) || !parsed.characters.length || parsed.characters.some(c => !text(c?.name))) {
-        throw new Error('В истории должен быть хотя бы один персонаж, и у каждого должно быть имя.');
-    }
+    if (parsed.version !== STORY_GRAPH_VERSION) validateScenarioCharacters(parsed.characters);
     const sc = normalizeScenario({
         ...parsed,
         builtin: false,
         id: `sc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
         updatedAt: Date.now(),
     });
-    if (new Set(sc.characters.map(character => character.id)).size !== sc.characters.length) {
-        throw new Error('У персонажей истории должны быть разные идентификаторы.');
-    }
+    validateCharacterIds(sc.characters);
     return sc;
 }

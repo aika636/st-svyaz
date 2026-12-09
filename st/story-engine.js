@@ -4,15 +4,16 @@ import {
     buildStoryStartPrompt, buildNpcReplyPrompt, buildStoryEventPrompt,
     parseStoryPacket, applyStoryPacket, appendUserNpcMessage, npcMessageBlockReason, genreMeta,
     deleteNpcMessage, clearNpcMessages, removeNpc,
-    createCheckpoint, restoreCheckpoint, toggleTask, canStartStoryEvent,
+    createCheckpoint, restoreCheckpoint, toggleTask, canStartStoryEvent, canApplyNpcState, matchesCallStory,
 } from '../core/story.js';
 import {
-    BUILTIN_SCENARIOS, normalizeScenario, buildStoryFromScenario, importScenarioJson,
+    BUILTIN_SCENARIOS, normalizeScenario, buildStoryFromScenario, importScenarioJson, SCENARIO_SCHEMA_VERSION,
 } from '../core/scenarios.js';
+import { STORY_GRAPH_VERSION } from '../core/story-graph.js';
 import { dayKey } from '../core/time.js';
 import { npcPhotoUsage, photoAttemptActive } from '../core/character-photo.js';
 import { generatedPhotoUrl } from '../core/image-path.js';
-import { getCtx, getSettings, log, proactiveSettingsKey, refreshProactiveSettings, warn } from './ctx.js';
+import { getCtx, getSettings, log, proactiveSettingsKey, refreshProactiveSettings, toast, warn } from './ctx.js';
 import { generateReply } from './generate.js';
 import { newMessageId, openConversation, withNpcPhotoSlot } from './chatstore.js';
 import { withReplyLock } from './browser-lock.js';
@@ -23,6 +24,7 @@ import { getStory, storyStorageKey, withStoryLock } from './story-storage.js';
 export { getStory } from './story-storage.js';
 
 const SCENARIOS_KEY = 'svz_custom_scenarios_v1';
+const SCENARIOS_BACKUP_KEY = `${SCENARIOS_KEY}_backup`;
 const listeners = new Set();
 const busyChars = new Set();
 const busyListeners = new Set();
@@ -41,7 +43,7 @@ export function onStoryBusyChanged(fn) {
     return () => busyListeners.delete(fn);
 }
 
-function writeStory(story, previous) {
+function writeStory(story, previous, counterChanges) {
     if (!story?.avatar) return story;
     const clean = normalizeStory(story, story.avatar, story.charName);
     const now = Date.now();
@@ -53,7 +55,7 @@ function writeStory(story, previous) {
         localStorage.setItem(storyStorageKey(clean.avatar), JSON.stringify(clean));
     } catch { /* квота localStorage */ }
     for (const fn of listeners) {
-        try { fn(clean); } catch { /* не ломаем подписчиков */ }
+        try { fn(clean, counterChanges); } catch { /* не ломаем подписчиков */ }
     }
     return clean;
 }
@@ -276,8 +278,8 @@ export async function retryStoryNpcPhoto(character, npcId, id) {
     }
 }
 
-function packetHasReply(packet) {
-    return packet.messages.length || packet.photoTagged || packet.noReply || packet.playerDead;
+function packetHasReply(packet, allowPhoto = true) {
+    return packet.messages.length || (allowPhoto && packet.photoTagged) || packet.noReply || packet.playerDead;
 }
 
 async function saveNpcPacket(character, packet, photoStyle, readCurrent, {
@@ -293,10 +295,10 @@ async function saveNpcPacket(character, packet, photoStyle, readCurrent, {
         const activeNpcId = getActiveNpcId?.() ?? options.activeNpcId;
         const result = applyStoryPacket(base, packet, { ...options, activeNpcId, photoAttemptId });
         let finalStory = result.story;
-        if (!finalStory.playerDead && finalStory.chapter > previous.chapter) {
+        if (!finalStory.graph && !finalStory.playerDead && finalStory.chapter > previous.chapter) {
             finalStory = createCheckpoint(finalStory, `Глава ${finalStory.chapter} · ${finalStory.chapterTitle || 'Новый этап'}`);
         }
-        finalStory = writeStory(finalStory, previous);
+        finalStory = writeStory(finalStory, previous, result.counterChanges);
         return { ...result, story: finalStory, packet };
     }
 
@@ -402,7 +404,7 @@ export async function sendNpcMessage(character, npcId, text, { forward = null, v
     setStoryBusy(avatar, true);
     try {
         const mainViews = step1.knowsMainChat ? await mainViewsFor(character) : [];
-        const photoStyle = await npcPhotoStyle(character);
+        const photoStyle = step1.story.graph ? undefined : await npcPhotoStyle(character);
         const pending = readPendingReply();
         if (!pending) return null;
         const { story: curStory, npc } = pending;
@@ -417,7 +419,7 @@ export async function sendNpcMessage(character, npcId, text, { forward = null, v
         let current = readPendingReply(privateReply);
         if (!current) return null;
         let packet = parseStoryPacket(raw, npc.name, packetOptions);
-        if (!packetHasReply(packet)) {
+        if (!packetHasReply(packet, !curStory.graph)) {
             warn('ответ НПС попытка 1 не разобран, повторяю…', String(raw || '').slice(0, 300));
             const retryPrompt = appendStrictJsonHint(
                 prompt,
@@ -429,7 +431,7 @@ export async function sendNpcMessage(character, npcId, text, { forward = null, v
             if (!current) return null;
             packet = parseStoryPacket(raw, npc.name, packetOptions);
         }
-        if (!packetHasReply(packet)) {
+        if (!packetHasReply(packet, !curStory.graph)) {
             warn('сырой ответ НПС не разобран:', String(raw || '').slice(0, 600));
             throw new Error('НПС прислал пустой или обрезанный ответ. Попробуйте отправить ещё раз.');
         }
@@ -452,6 +454,7 @@ export async function sendNpcMessage(character, npcId, text, { forward = null, v
         const story = getStory(avatar, character.name);
         const npc = story.npcs.find(contact => contact.id === npcId);
         if (story.restorationId !== step1.story.restorationId || npcMessageBlockReason(story, npc)) return null;
+        if (story.graph && story.chapter !== step1.story.chapter) return null;
         if (usedMainChat && !npc.knowsMainChat) return null;
         if (!npc.messages.some(message => message.isUser && message.id === step1.message.id)) return null;
         return { story, npc };
@@ -593,7 +596,7 @@ export async function triggerStoryNpcEvent(character, { reason = 'mid_chat', get
 
         function readCurrent() {
             const story = getStory(avatar, character.name);
-            if (story.mode !== 'story' || story.playerDead || story.restorationId !== curStory.restorationId) return null;
+            if (story.mode !== 'story' || story.playerDead || story.graph || story.restorationId !== curStory.restorationId) return null;
             return { story };
         }
 
@@ -623,11 +626,11 @@ export function toggleStoryTask(avatar, taskId, charName = '') {
     return updateStory(avatar, st => toggleTask(st, taskId), charName);
 }
 
-export function appendNpcCallLog(avatar, npcId, transcriptText, charName = '', { restorationId } = {}) {
+export function appendNpcCallLog(avatar, npcId, transcriptText, charName = '', callStory = {}) {
     const clean = String(transcriptText || '').trim();
     if (!clean) return null;
     return updateStory(avatar, story => {
-        if (restorationId !== undefined && story.restorationId !== restorationId) return null;
+        if (!matchesCallStory(story, callStory)) return null;
         const npc = story.npcs.find(n => n.id === npcId);
         if (!npc) return null;
         const msg = {
@@ -645,24 +648,20 @@ export function appendNpcCallLog(avatar, npcId, transcriptText, charName = '', {
     }, charName);
 }
 
-export function applyCallOutcomeToStory(avatar, npcId, packet, charName = '', { privateReply = false, restorationId } = {}) {
+export function applyCallOutcomeToStory(avatar, npcId, packet, charName = '', options = {}) {
     if (!avatar || !packet) return null;
     return updateStory(avatar, st => {
-        if (restorationId !== undefined && st.restorationId !== restorationId) return null;
+        if (!matchesCallStory(st, options)) return null;
         const next = normalizeStory(st, avatar, charName);
+        if (next.ending) return null;
         if (next.mode !== 'story' || next.playerDead) return next;
         const npc = npcId ? next.npcs.find(n => n.id === npcId) : null;
-        const privateContext = privateReply || npc?.knowsMainChat;
-        if (!privateContext && packet.hint) {
+        const privateContext = options.privateReply || npc?.knowsMainChat;
+        if (!next.graph && !privateContext && packet.hint) {
             next.nextHint = packet.hint;
             if (!next.clues.some(c => c.text.toLowerCase() === packet.hint.toLowerCase())) {
                 next.clues.push({ id: `clue_${Date.now().toString(36)}`, text: packet.hint });
             }
-        }
-        if (npc && packet.npcState) {
-            npc.state = packet.npcState;
-            if (npc.state === 'dead') npc.status = 'нет сигнала';
-            else if (npc.state === 'blocked') npc.status = 'в чёрном списке';
         }
         if (next.lethalMode && packet.playerDead) {
             next.playerDead = true;
@@ -670,45 +669,97 @@ export function applyCallOutcomeToStory(avatar, npcId, packet, charName = '', { 
             const reason = privateContext ? '' : packet.deathReason || packet.reply;
             next.deathReason = reason || 'Фатальная ошибка во время разговора.';
         }
+        if (npc && packet.npcState && canApplyNpcState(next, npc, packet.npcState)) {
+            npc.state = packet.npcState;
+            if (npc.state === 'dead') npc.status = 'нет сигнала';
+            else if (npc.state === 'blocked') npc.status = 'в чёрном списке';
+        }
         next.updatedAt = Date.now();
         return next;
     }, charName);
 }
 
-function readCustomScenarios() {
+function normalizeLibraryEntry(raw) {
+    if (!raw || typeof raw.id !== 'string' || !raw.id.trim()) return null;
+    if (raw.version != null && raw.version !== SCENARIO_SCHEMA_VERSION && raw.version !== STORY_GRAPH_VERSION) return null;
     try {
-        const raw = localStorage.getItem(SCENARIOS_KEY);
-        const arr = raw ? JSON.parse(raw) : [];
-        return Array.isArray(arr) ? arr.map(s => normalizeScenario({ ...s, builtin: false })) : [];
+        return normalizeScenario({ ...raw, builtin: false });
     } catch {
-        return [];
+        return null;
     }
 }
 
-function writeCustomScenarios(list) {
+function readCustomScenarios() {
+    const source = localStorage.getItem(SCENARIOS_KEY);
+    if (source == null) return { entries: [] };
     try {
-        localStorage.setItem(SCENARIOS_KEY, JSON.stringify(list));
+        const entries = JSON.parse(source);
+        if (Array.isArray(entries)) {
+            return { entries: entries.map(raw => ({ raw, scenario: normalizeLibraryEntry(raw) })) };
+        }
+    } catch { /* Сохраняем исходную строку при восстановлении библиотеки. */ }
+    return { entries: [], damagedSource: source };
+}
+
+function backupDamagedLibrary(source) {
+    try {
+        let key = SCENARIOS_BACKUP_KEY;
+        let backup = localStorage.getItem(key);
+        for (let index = 2; backup != null && backup !== source; index++) {
+            key = `${SCENARIOS_BACKUP_KEY}_${index}`;
+            backup = localStorage.getItem(key);
+        }
+        if (backup == null) localStorage.setItem(key, source);
+    } catch {
+        throw new Error('Не удалось сохранить резервную копию библиотеки историй.');
+    }
+    toast('error', 'Не удалось прочитать библиотеку историй. Сохранена резервная копия.');
+}
+
+function writeCustomScenarios(entries, damagedSource) {
+    if (damagedSource !== undefined) backupDamagedLibrary(damagedSource);
+    try {
+        localStorage.setItem(SCENARIOS_KEY, JSON.stringify(entries.map(entry => entry.raw)));
     } catch { /* квота */ }
 }
 
+function libraryCard({ raw, scenario }) {
+    return scenario ?? { damaged: true, raw };
+}
+
 export function listScenarios() {
-    return [...readCustomScenarios(), ...BUILTIN_SCENARIOS];
+    try {
+        return [...readCustomScenarios().entries.map(libraryCard), ...BUILTIN_SCENARIOS];
+    } catch {
+        return [...BUILTIN_SCENARIOS];
+    }
 }
 
 export function saveCustomScenario(rawScenario) {
     const sc = normalizeScenario({ ...rawScenario, builtin: false, updatedAt: Date.now() });
-    const list = readCustomScenarios();
-    const idx = list.findIndex(item => item.id === sc.id);
-    if (idx >= 0) list[idx] = sc;
-    else list.unshift(sc);
-    writeCustomScenarios(list);
+    const { entries, damagedSource } = readCustomScenarios();
+    const index = entries.findIndex(entry => entry.scenario?.id === sc.id);
+    const entry = { raw: sc, scenario: sc };
+    if (index >= 0) entries[index] = entry;
+    else entries.unshift(entry);
+    writeCustomScenarios(entries, damagedSource);
     return sc;
 }
 
 export function deleteCustomScenario(id) {
-    const next = readCustomScenarios().filter(item => item.id !== id);
-    writeCustomScenarios(next);
-    return next;
+    const { entries } = readCustomScenarios();
+    const kept = entries.filter(entry => !entry.scenario || entry.scenario.id !== id);
+    if (kept.length !== entries.length) writeCustomScenarios(kept);
+    return kept.map(libraryCard);
+}
+
+export function deleteDamagedScenario(raw) {
+    const { entries } = readCustomScenarios();
+    const serialized = JSON.stringify(raw);
+    const index = entries.findIndex(entry => !entry.scenario && JSON.stringify(entry.raw) === serialized);
+    if (index < 0) return;
+    entries.splice(index, 1);
+    writeCustomScenarios(entries);
 }
 
 export function importCustomScenario(jsonText) {

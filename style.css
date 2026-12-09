@@ -428,6 +428,7 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
 
 /* Нижняя панель навигации сайдбара (Чаты / Сюжет / Связь / Темы) */
 .svz-sb-nav-bottom {
+    position: relative;
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     gap: 4px;
@@ -1445,7 +1446,7 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
 .svz-retry { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0 8px; }
 .svz-typing { flex: 0 0 auto; }
 .svz-jump { position: absolute; right: var(--svz-jump-right); bottom: var(--svz-jump-bottom); z-index: 4; }
-.svz-composer { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.svz-composer { position: relative; flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .svz-composer-row { flex: 0 0 auto; display: flex; align-items: flex-end; }
 .svz-input { flex: 1 1 auto; min-width: 0; min-height: var(--svz-tap); max-height: max(var(--svz-tap), var(--svz-vh) * .28); resize: none; overflow-y: auto; }
 .svz-screen .svz-input::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1893,7 +1894,39 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
     cursor: pointer;
 }
 .svz-task-item input { margin-top: 2px; accent-color: var(--svz-accent); cursor: pointer; }
-.svz-task-item.done span { text-decoration: line-through; opacity: 0.62; }
+.svz-task-item--readonly { cursor: default; overflow-wrap: anywhere; }
+.svz-counter-row { align-items: baseline; }
+.svz-counter-name { min-width: 0; overflow-wrap: anywhere; }
+.svz-counter-meter {
+    width: 100%;
+    height: 10px;
+    accent-color: var(--svz-accent);
+}
+.svz-counter-meter::-webkit-meter-bar { background: var(--svz-surface-hover); border: 0; }
+.svz-counter-meter::-webkit-meter-optimum-value { background: var(--svz-accent); }
+.svz-counter-notice {
+    position: absolute;
+    z-index: 5;
+    inset-inline: 12px;
+    bottom: calc(100% + 8px);
+    margin-inline: auto;
+    width: fit-content;
+    max-width: min(440px, calc(100% - 24px));
+    pointer-events: none;
+    padding: 8px 14px;
+    border: 1px solid var(--svz-border);
+    border-radius: 12px;
+    background: var(--svz-surface);
+    color: var(--svz-text);
+    box-shadow: var(--svz-shadow-jump);
+    font-size: 13px;
+}
+.svz-counter-notice:empty { padding: 0; border: 0; }
+.svz-counter-notice-row { display: flex; align-items: baseline; gap: 5px; }
+.svz-counter-notice-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.svz-counter-notice-value, .svz-counter-notice-more { white-space: nowrap; }
+.svz-counter-notice-more { color: var(--svz-text-dim); margin-inline-start: 4px; }
+.svz-task-item.done span:last-child { text-decoration: line-through; opacity: 0.62; }
 .svz-checkpoint-row {
     display: flex;
     align-items: center;
@@ -1991,6 +2024,8 @@ html.svz-lock, html.svz-lock body { overflow: hidden; }
 .svz-scenario-summary { margin: 2px 0 4px; font-size: 12.5px; line-height: 1.4; opacity: 0.9; }
 .svz-scenario-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .svz-scenario-actions .svz-act-btn { flex: 0 0 auto; min-height: 34px; padding: 6px 14px; }
+.svz-scenario-card--damaged .svz-scenario-summary { overflow-wrap: anywhere; }
+.svz-scenario-card--damaged .svz-act-btn { min-height: 44px; }
 .svz-editor-form { display: flex; flex-direction: column; gap: 10px; }
 .svz-editor-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; }
 .svz-editor-field { display: flex; flex-direction: column; gap: 4px; }
@@ -2322,6 +2357,9 @@ body:has(.svz-call-overlay, .svz-death-overlay:not([hidden])) :is(#toast-contain
 }
 .svz-death-card {
     width: min(440px, 100%);
+    max-height: 100%;
+    overflow: auto;
+    overflow-wrap: anywhere;
     padding: 24px 22px;
     border-radius: 18px;
     border: 1px solid rgb(244 63 94 / 45%);
@@ -2335,8 +2373,20 @@ body:has(.svz-call-overlay, .svz-death-overlay:not([hidden])) :is(#toast-contain
 }
 .svz-death-badge { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; color: #fda4af; }
 .svz-death-title { margin: 0; font-family: var(--svz-head-font); font-size: 26px; font-weight: 800; color: #fb7185; }
-.svz-death-reason { margin: 0; font-size: 14px; line-height: 1.5; color: #fecdd3; }
+.svz-death-reason { margin: 0; white-space: pre-wrap; font-size: 14px; line-height: 1.5; color: #fecdd3; }
 .svz-death-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.svz-death-actions .svz-act-btn { min-height: 44px; }
+.svz-ending-overlay--neutral {
+    background: color-mix(in srgb, var(--svz-bg) 85%, transparent);
+}
+.svz-ending-overlay--neutral .svz-death-card {
+    border-color: var(--svz-border);
+    background: var(--svz-surface);
+    color: var(--svz-text);
+}
+.svz-ending-overlay--neutral :is(.svz-death-badge, .svz-death-title, .svz-death-reason) {
+    color: inherit;
+}
 
 @media (max-width: 600px) {
     .svz-call-card { max-height: 94dvh; padding: 12px; border-radius: 16px; }

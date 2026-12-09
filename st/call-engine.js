@@ -1,9 +1,10 @@
 // Движок голосовых звонков: логика ответа с задержкой гудков, TTS / SpeechSynthesis и ИИ-реплики.
 import { voiceConfig, voiceRequest, cleanVoiceText } from '../core/voice.js';
-import { buildCharacterDigest, buildCallTurnPrompt, parseCallPacket } from '../core/story.js';
+import { buildCharacterDigest, buildCallTurnPrompt, parseCallPacket, matchesCallStory } from '../core/story.js';
 import { synthesizeSpeech } from './voice.js';
 import { getCtx, getSettings, warn } from './ctx.js';
 import { generateReply } from './generate.js';
+import { getStory } from './story-storage.js';
 
 function speakWithBrowserSpeech(cleanText) {
     const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
@@ -149,6 +150,12 @@ export async function requestCallTurn({
         lowReasoning: true,
         charName: npc?.name || character?.name || 'Собеседник',
         userName: digest.userName,
+        onRequestStart: () => {
+            if (!character?.avatar || !story) return true;
+            const current = getStory(character.avatar, character.name);
+            return matchesCallStory(current, story) && !current.playerDead && !current.ending;
+        },
     });
+    if (raw === null) return null;
     return parseCallPacket(raw, npc?.name || character?.name || '');
 }

@@ -2,14 +2,15 @@
 import { formatTime, ONLINE_AFTER_MESSAGE_MS } from '../core/time.js';
 import { validAvatar } from '../core/settings.js';
 import { STORY_GENRES, STORY_IDEAS, genreMeta, MAX_CUSTOM_ENDING_LENGTH } from '../core/story.js';
-import { createEmptyScenario, exportScenarioJson } from '../core/scenarios.js';
+import { createEmptyScenario, exportScenarioJson, validateScenarioByteLength } from '../core/scenarios.js';
+import { STORY_GRAPH_VERSION, visibleStoryCounters } from '../core/story-graph.js';
 import { RELATIONSHIP_PRESETS, relationshipStage } from '../core/relationships.js';
 import { getCtx, getSettings, onSettingsChanged, patchSettings, toast } from '../st/ctx.js';
 import {
     getStory, updateStory, resetStory, removeStoryClue, markNpcRead,
     onStoryChanged, onStoryBusyChanged, startCharacterStory, isStoryBusy, removeStoryNpc,
     toggleStoryTask, saveStoryCheckpoint, restoreStoryCheckpoint,
-    listScenarios, saveCustomScenario, deleteCustomScenario, importCustomScenario, startAuthoredScenario,
+    listScenarios, saveCustomScenario, deleteCustomScenario, deleteDamagedScenario, importCustomScenario, startAuthoredScenario,
 } from '../st/story-engine.js';
 import {
     getRelationship, setRelationshipPreset, onRelationshipChanged,
@@ -24,6 +25,8 @@ import { getOpenScreen } from './screen.js';
 
 const OWN = 'data-svz-own';
 const DESKTOP_BP = 860;
+const COUNTER_NOTICE_MS = 3200;
+const COUNTER_NOTICE_ROWS = 2;
 
 const ICONS = {
     palette: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".8" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".8" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".8" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".8" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.6-10-8.6z"/></svg>`,
@@ -183,6 +186,9 @@ export async function openHub(opts = {}) {
 
     stageContent.append(placeholder, setupPane);
     stage.append(stageFx, stageCloseBtn, stageContent);
+    const counterNotice = el('div', 'svz-counter-notice', { role: 'status' });
+    let counterNoticeTimer;
+    navTabs.append(counterNotice);
     root.append(sidebar, stage, deathOverlay);
 
     let closed = false;
@@ -245,6 +251,7 @@ export async function openHub(opts = {}) {
         try {
             const restored = await restoreStoryCheckpoint(ch.avatar, checkpoint?.id, ch.name);
             if (!restored || closed || hostAvatar !== ch.avatar || activeThread !== thread) return;
+            clearCounterNotice();
             if (checkpoint) toast('info', `Откат к «${checkpoint.label}».`);
             else toast('success', 'История восстановлена с последнего чекпоинта.');
             const available = checkpoint ? null : restored.npcs.find(npc => npc.state !== 'dead' && npc.state !== 'blocked');
@@ -256,43 +263,97 @@ export async function openHub(opts = {}) {
         }
     }
 
-    function renderDeathOverlay() {
+    async function restartStory(ch, story) {
+        clearCounterNotice();
+        const scenario = story.graph && listScenarios().find(item => item.id === story.scenarioId);
+        if (scenario) {
+            const result = await startAuthoredScenario(ch, scenario);
+            if (closed || hostAvatar !== ch.avatar) return;
+            if (result.npc) openNpcDialog(ch, result.npc.id);
+            else openMainDialog(ch.avatar);
+            return;
+        }
+        await resetStory(ch.avatar, ch.name);
+        if (closed || hostAvatar !== ch.avatar) return;
+        if (story.graph) setupTab = 'authored';
+        openStorySetup();
+    }
+
+    function renderStoryEnding() {
         const ch = getHostChar();
-        const st = ch ? getStory(ch.avatar, ch.name) : null;
-        if (!ch || !st || st.mode !== 'story' || !st.playerDead) {
-            deathOverlay.hidden = true;
+        const story = ch ? getStory(ch.avatar, ch.name) : null;
+        const ended = story?.mode === 'story' && Boolean(story.playerDead || story.ending);
+        const wasHidden = deathOverlay.hidden;
+        if (ended && wasHidden) cancelStageRecording();
+        deathOverlay.hidden = !ended;
+        sidebar.inert = ended;
+        stage.inert = ended;
+        if (!ended) {
             deathOverlay.replaceChildren();
             return;
         }
-        if (deathOverlay.hidden) cancelStageRecording();
-        deathOverlay.hidden = false;
-        deathOverlay.replaceChildren();
-        const card = el('div', 'svz-death-card');
-        const badge = el('div', 'svz-death-badge');
-        badge.textContent = `☠ ГЛАВА ${st.chapter} · ${genreMeta(st.genre).name}`;
-        const h2 = el('h2', 'svz-death-title');
-        h2.textContent = st.deathTitle || 'ВЫ ПОГИБЛИ';
-        const reason = el('p', 'svz-death-reason');
-        reason.textContent = st.deathReason || 'Роковой шаг оборвал историю.';
+
+        clearCounterNotice();
+        const death = story.playerDead || story.ending?.death;
+        deathOverlay.classList.toggle('svz-ending-overlay--neutral', !death);
+        const card = el('div', 'svz-death-card', { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'svz-ending-title' });
+        const badge = textEl('div', 'svz-death-badge', death
+            ? `☠ ГЛАВА ${story.chapter} · ${genreMeta(story.genre).name}`
+            : 'КОНЦОВКА');
+        const title = textEl('h2', 'svz-death-title', story.ending?.title || story.deathTitle || 'ВЫ ПОГИБЛИ');
+        title.id = 'svz-ending-title';
+        const reason = textEl('p', 'svz-death-reason', story.ending?.text || story.deathReason || 'Роковой шаг оборвал историю.');
         const actions = el('div', 'svz-death-actions');
 
-        if (st.checkpoints?.length) {
-            const cpBtn = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
-            cpBtn.textContent = '↺ Начать с последнего чекпоинта';
-            cpBtn.addEventListener('click', () => void openStoryCheckpoint(ch));
-            actions.append(cpBtn);
+        if (story.checkpoints.some(checkpoint => !checkpoint.snapshot.ending)) {
+            const checkpointButton = textEl('button', 'svz-act-btn svz-act-btn--primary', '↺ Начать с последнего чекпоинта');
+            checkpointButton.type = 'button';
+            checkpointButton.addEventListener('click', () => void openStoryCheckpoint(ch));
+            actions.append(checkpointButton);
         }
 
-        const restartBtn = el('button', 'svz-act-btn', { type: 'button' });
-        restartBtn.textContent = '🎬 Начать сюжет заново';
-        restartBtn.addEventListener('click', async () => {
-            await resetStory(ch.avatar, ch.name);
-            deathOverlay.hidden = true;
-            openStorySetup();
+        const restartButton = textEl('button', 'svz-act-btn', '🎬 Начать сюжет заново');
+        restartButton.type = 'button';
+        restartButton.addEventListener('click', () => void restartStory(ch, story));
+        const closeButton = textEl('button', 'svz-act-btn', 'Закрыть');
+        closeButton.type = 'button';
+        closeButton.addEventListener('click', close);
+        actions.append(restartButton, closeButton);
+        card.append(badge, title, reason, actions);
+        const shouldFocus = wasHidden || deathOverlay.contains(document.activeElement);
+        deathOverlay.replaceChildren(card);
+        if (shouldFocus) actions.firstElementChild.focus({ preventScroll: true });
+    }
+
+    function clearCounterNotice() {
+        clearTimeout(counterNoticeTimer);
+        counterNotice.textContent = '';
+    }
+
+    function placeCounterNotice() {
+        const chatVisible = window.innerWidth >= DESKTOP_BP || root.dataset.svzView === 'chat';
+        const composer = chatVisible && stageContent.querySelector('.svz-screen:not([hidden]) .svz-composer');
+        const anchor = composer || navTabs;
+        if (counterNotice.parentElement !== anchor) anchor.append(counterNotice);
+    }
+
+    function showCounterChanges(changes) {
+        clearCounterNotice();
+        placeCounterNotice();
+        const rows = changes.slice(0, COUNTER_NOTICE_ROWS).map(counter => {
+            const row = el('div', 'svz-counter-notice-row');
+            const name = textEl('span', 'svz-counter-notice-name', counter.name);
+            const sign = counter.delta > 0 ? '+' : '−';
+            const delta = Math.abs(counter.delta);
+            const value = textEl('span', 'svz-counter-notice-value', `${sign}${delta} → ${counter.value}`);
+            row.append(name, ' ', value);
+            return row;
         });
-        actions.append(restartBtn);
-        card.append(badge, h2, reason, actions);
-        deathOverlay.append(card);
+        if (changes.length > rows.length) {
+            rows.at(-1).append(' ', textEl('span', 'svz-counter-notice-more', `ещё ${changes.length - rows.length}`));
+        }
+        counterNotice.append(...rows);
+        counterNoticeTimer = setTimeout(clearCounterNotice, COUNTER_NOTICE_MS);
     }
 
     function getChars() {
@@ -307,6 +368,7 @@ export async function openHub(opts = {}) {
     function updateStageCloseVisibility() {
         const hasChatScreen = Boolean(stageContent.querySelector('.svz-screen'));
         stageCloseBtn.hidden = hasChatScreen;
+        placeCounterNotice();
     }
 
     function renderCharPickerHeader() {
@@ -360,6 +422,7 @@ export async function openHub(opts = {}) {
 
     function selectHostChar(avatar) {
         cancelStageRecording();
+        clearCounterNotice();
         hostAvatar = avatar || null;
         charSheet.hidden = true;
         charPickerBtn.setAttribute('aria-expanded', 'false');
@@ -396,7 +459,7 @@ export async function openHub(opts = {}) {
         animBtn.title = settings.uiAnimations ? 'Анимации: ВКЛ (нажмите, чтобы выключить)' : 'Анимации: ВЫКЛ';
         soundBtn.innerHTML = settings.uiSounds ? ICONS.soundOn : ICONS.soundOff;
         soundBtn.classList.toggle('active', settings.uiSounds);
-        renderDeathOverlay();
+        renderStoryEnding();
     }
 
     function switchSidebarTab(id) {
@@ -542,7 +605,9 @@ export async function openHub(opts = {}) {
 
             if (!story.npcs.length) {
                 const hint = el('div', 'svz-list-hint');
-                hint.textContent = 'Контактов пока нет — нажмите «⚡ Следующий поворот», чтобы появился участник истории.';
+                hint.textContent = story.graph
+                    ? 'В истории нет контактов.'
+                    : 'Контактов пока нет — нажмите «⚡ Следующий поворот», чтобы появился участник истории.';
                 list.append(hint);
             }
             for (const npc of story.npcs) {
@@ -572,6 +637,8 @@ export async function openHub(opts = {}) {
                 }));
             }
 
+            sbBody.append(list);
+            if (story.graph) return;
             const foot = el('div', 'svz-dialogs-actions');
             const busy = eventSending || isStoryBusy(ch.avatar);
             const eventBtn = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
@@ -591,7 +658,7 @@ export async function openHub(opts = {}) {
             });
             foot.append(eventBtn);
             if (busy) foot.append(createBusyBanner('Готовим сюжетный поворот и сообщения…'));
-            sbBody.append(list, foot);
+            sbBody.append(foot);
             return;
         }
 
@@ -619,13 +686,11 @@ export async function openHub(opts = {}) {
         card.append(title);
         if (story.hook) card.append(textEl('p', 'svz-side-muted', story.hook));
         if (story.customEnding) card.append(textEl('p', 'svz-side-muted svz-story-ending-status', 'Концовка задана'));
-        if (story.objective) {
+        if (story.objective || (story.graph && story.chapterTitle)) {
             const quest = el('div', 'svz-quest-banner svz-quest-banner--inline');
             const chapterTitle = story.chapterTitle ? ` · ${story.chapterTitle}` : '';
-            quest.append(
-                textEl('div', 'svz-quest-head', `🎯 Глава ${story.chapter}${chapterTitle}`),
-                textEl('div', 'svz-quest-text', story.objective),
-            );
+            quest.append(textEl('div', 'svz-quest-head', `🎯 Глава ${story.chapter}${chapterTitle}`));
+            if (story.objective) quest.append(textEl('div', 'svz-quest-text', story.objective));
             card.append(quest);
         }
         const stats = el('div', 'svz-side-row', { style: 'font-size:12px;' });
@@ -649,6 +714,28 @@ export async function openHub(opts = {}) {
         checkbox.addEventListener('change', () => onChange(checkbox.checked));
         label.append(checkbox, textEl('span', '', 'Подсказывать варианты ответа'));
         return label;
+    }
+
+    function buildCountersCard(counters) {
+        const card = el('div', 'svz-side-card svz-counter-card');
+        card.append(textEl('strong', '', 'Счётчики'));
+        for (const counter of counters) {
+            const name = textEl('span', 'svz-counter-name', counter.name);
+            const value = textEl('b', '', String(counter.value));
+            const row = el('div', 'svz-side-row svz-counter-row');
+            row.append(name, value);
+            card.append(row);
+            if (counter.min === undefined || counter.max === undefined) continue;
+            const range = counter.max - counter.min;
+            const meter = el('meter', 'svz-counter-meter', {
+                min: '0',
+                max: String(range || 1),
+                value: String(range ? counter.value - counter.min : 1),
+                'aria-label': `${counter.name}: ${counter.value} (от ${counter.min} до ${counter.max})`,
+            });
+            card.append(meter);
+        }
+        return card;
     }
 
     function renderStoryTab() {
@@ -684,6 +771,15 @@ export async function openHub(opts = {}) {
             tHead.textContent = `Задания (${doneCount}/${st.tasks.length})`;
             const tList = el('div', 'svz-tasks-list');
             for (const task of st.tasks) {
+                if (st.graph) {
+                    const row = el('div', `svz-task-item svz-task-item--readonly ${task.done ? 'done' : ''}`);
+                    const mark = textEl('span', '', task.done ? '✓' : '○');
+                    mark.setAttribute('role', 'img');
+                    mark.setAttribute('aria-label', task.done ? 'Выполнено' : 'К выполнению');
+                    row.append(mark, textEl('span', '', task.text));
+                    tList.append(row);
+                    continue;
+                }
                 const lbl = el('label', `svz-task-item ${task.done ? 'done' : ''}`);
                 const chk = el('input', '', { type: 'checkbox' });
                 chk.checked = Boolean(task.done);
@@ -698,6 +794,9 @@ export async function openHub(opts = {}) {
             tasksCard.append(tHead, tList);
             panel.append(tasksCard);
         }
+
+        const counters = visibleStoryCounters(st);
+        if (counters.length) panel.append(buildCountersCard(counters));
 
         const npcsCard = el('div', 'svz-side-card');
         const nHead = el('strong');
@@ -791,7 +890,8 @@ export async function openHub(opts = {}) {
                 const lbl = el('span');
                 lbl.textContent = `${cp.label} (${formatTime(cp.ts)})`;
                 const restBtn = el('button', 'svz-mode-chip', { type: 'button' });
-                restBtn.textContent = '↺ Откатить';
+                restBtn.textContent = cp.snapshot.ending ? 'Концовка' : '↺ Откатить';
+                restBtn.disabled = Boolean(cp.snapshot.ending);
                 restBtn.addEventListener('click', () => void openStoryCheckpoint(ch, cp));
                 row.append(lbl, restBtn);
                 cpCard.append(row);
@@ -801,7 +901,7 @@ export async function openHub(opts = {}) {
 
         const autoDetails = el('details', 'svz-side-details');
         const autoSum = el('summary');
-        autoSum.textContent = '⚙️ Настройки авто-событий и режима';
+        autoSum.textContent = st.graph ? '⚙️ Настройки сюжета' : '⚙️ Настройки авто-событий и режима';
         autoDetails.append(autoSum);
         const autoInner = el('div', 'svz-side-details-body');
         const lethalLbl = el('label', 'svz-drawer-toggle');
@@ -836,7 +936,8 @@ export async function openHub(opts = {}) {
         const choicesToggle = replyChoicesToggle(st.suggestReplies, suggestReplies => {
             void updateStory(ch.avatar, { suggestReplies }, ch.name);
         });
-        autoInner.append(lethalLbl, choicesToggle, autoLbl, minRow);
+        autoInner.append(lethalLbl, choicesToggle);
+        if (!st.graph) autoInner.append(autoLbl, minRow);
         autoDetails.append(autoInner);
         panel.append(autoDetails);
 
@@ -868,8 +969,8 @@ export async function openHub(opts = {}) {
             await resetStory(ch.avatar, ch.name);
             openMainDialog(ch.avatar);
         });
-        btns.append(evBtn);
-        if (busy) btns.append(createBusyBanner('Создаём новую сцену и сообщения НПС…'));
+        if (!st.graph) btns.append(evBtn);
+        if (busy && !st.graph) btns.append(createBusyBanner('Создаём новую сцену и сообщения НПС…'));
         btns.append(reBtn, rstBtn);
         panel.append(btns);
 
@@ -1124,6 +1225,8 @@ export async function openHub(opts = {}) {
             return box;
         };
 
+        const isGraph = sc.version === STORY_GRAPH_VERSION;
+        if (isGraph) form.append(textEl('p', 'svz-setup-desc', 'Сцены и развилки — в JSON (экспорт/импорт).'));
         const row1 = el('div', 'svz-editor-grid2');
         row1.append(
             mkField('Название истории', sc.title, v => { sc.title = v; }, 'Например: Ночной звонок с трассы'),
@@ -1158,12 +1261,16 @@ export async function openHub(opts = {}) {
         form.append(lethalEdLbl);
 
         form.append(
-            mkField('Краткое описание (для карточки)', sc.summary, v => { sc.summary = v; }, 'О чём история…', 2),
+            mkField(isGraph ? 'Суть истории (для НПС)' : 'Краткое описание (для карточки)', sc.summary, v => { sc.summary = v; }, 'О чём история…', 2),
             mkField('Завязка истории', sc.hook, v => { sc.hook = v; }, 'С чего всё начинается…', 2),
+        );
+        if (!isGraph) form.append(
             mkField('Цель 1-й главы и подсказка игроку', sc.objective, v => { sc.objective = v; }, 'Что нужно выяснить…'),
             mkField('Наводка (💡 что делать сейчас)', sc.nextHint, v => { sc.nextHint = v; }, 'У кого спросить в первую очередь…'),
             mkField('Задания главы (каждое с новой строки)', (sc.tasks || []).join('\n'), v => { sc.tasks = v.split(/\r?\n/).map(s => s.trim()).filter(Boolean); }, 'Связаться с…\nПроверить…', 2),
-            mkField('Стартовые улики (с новой строки)', (sc.clues || []).join('\n'), v => { sc.clues = v.split(/\r?\n/).map(s => s.trim()).filter(Boolean); }, 'Камера отключилась в 01:14', 2),
+        );
+        form.append(mkField('Стартовые улики (с новой строки)', (sc.clues || []).join('\n'), v => { sc.clues = v.split(/\r?\n/).map(s => s.trim()).filter(Boolean); }, 'Камера отключилась в 01:14', 2));
+        if (!isGraph) form.append(
             mkField('Прописанные повороты сюжета (для ИИ-мастера, с новой строки)', (sc.twists || []).join('\n'), v => { sc.twists = v.split(/\r?\n/).map(s => s.trim()).filter(Boolean); }, 'Сторож видел машину, но молчит за деньги…', 3),
             mkField('Возможные развязки / финалы (с новой строки)', (sc.endings || []).join('\n'), v => { sc.endings = v.split(/\r?\n/).map(s => s.trim()).filter(Boolean); }, 'Спасти героя / Попасть в ловушку', 2),
         );
@@ -1259,7 +1366,13 @@ export async function openHub(opts = {}) {
                 toast('warning', 'Укажи имя хотя бы одного персонажа.');
                 return;
             }
-            const saved = saveCustomScenario({ ...sc, builtin: false });
+            let saved;
+            try {
+                saved = saveCustomScenario({ ...sc, builtin: false });
+            } catch (error) {
+                toast('error', error.message);
+                return;
+            }
             editingScenario = null;
             toast('success', `История «${saved.title}» сохранена.`);
             if (andRun) {
@@ -1278,6 +1391,38 @@ export async function openHub(opts = {}) {
         edBtns.append(saveBtn, saveAndRunBtn);
         form.append(edBtns);
         wrap.append(form);
+    }
+
+    function downloadScenarioJson(json, filename) {
+        const blob = new Blob([json], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        toast('info', 'Файл .json скачан — им можно поделиться.');
+    }
+
+    function buildDamagedScenarioCard(raw) {
+        const card = el('div', 'svz-scenario-card svz-scenario-card--damaged');
+        card.append(textEl('strong', '', 'Повреждённая история'));
+        const title = typeof raw?.title === 'string' ? raw.title.trim().slice(0, 120) : '';
+        if (title) card.append(textEl('p', 'svz-scenario-summary', title));
+
+        const actions = el('div', 'svz-scenario-actions');
+        const exportButton = textEl('button', 'svz-act-btn', 'Скачать исходный JSON');
+        exportButton.type = 'button';
+        exportButton.addEventListener('click', () => downloadScenarioJson(JSON.stringify(raw, null, 2), 'damaged-story.json'));
+        const deleteButton = textEl('button', 'svz-act-btn svz-act-btn--danger', 'Удалить');
+        deleteButton.type = 'button';
+        deleteButton.addEventListener('click', () => {
+            deleteDamagedScenario(raw);
+            renderStorySetup();
+        });
+        actions.append(exportButton, deleteButton);
+        card.append(actions);
+        return card;
     }
 
     function renderStorySetup() {
@@ -1368,11 +1513,12 @@ export async function openHub(opts = {}) {
                 const fileInp = el('input', '', { type: 'file', accept: 'application/json,.json' });
                 fileInp.hidden = true;
                 fileInp.addEventListener('change', async () => {
-                    const f = fileInp.files?.[0];
-                    if (!f) return;
+                    const file = fileInp.files?.[0];
+                    if (!file) return;
+                    fileInp.value = '';
                     try {
-                        const txt = await f.text();
-                        const sc = importCustomScenario(txt);
+                        validateScenarioByteLength(file.size);
+                        const sc = importCustomScenario(await file.text());
                         importOpen = false;
                         toast('success', `Импортирована история «${sc.title}»!`);
                         renderStorySetup();
@@ -1403,6 +1549,10 @@ export async function openHub(opts = {}) {
             const scenarios = listScenarios();
             const cards = el('div', 'svz-scenario-list');
             for (const sc of scenarios) {
+                if (sc.damaged) {
+                    cards.append(buildDamagedScenarioCard(sc.raw));
+                    continue;
+                }
                 const item = el('div', 'svz-scenario-card');
                 const head = el('div', 'svz-side-row');
                 const titleEl = el('strong');
@@ -1413,7 +1563,7 @@ export async function openHub(opts = {}) {
                 const sub = el('div', 'svz-side-muted');
                 sub.textContent = [sc.author, sc.builtin ? 'шаблон' : 'своя история'].filter(Boolean).join(' · ');
                 const sum = el('p', 'svz-scenario-summary');
-                sum.textContent = sc.summary || sc.hook || 'Авторский интерактивный сюжет';
+                sum.textContent = (sc.version !== STORY_GRAPH_VERSION && sc.summary) || sc.hook || 'Авторский интерактивный сюжет';
 
                 const acts = el('div', 'svz-scenario-actions');
                 const playBtn = el('button', 'svz-act-btn svz-act-btn--primary', { type: 'button' });
@@ -1449,14 +1599,7 @@ export async function openHub(opts = {}) {
                 const expBtn = el('button', 'svz-mode-chip', { type: 'button' });
                 expBtn.textContent = '📤 JSON';
                 expBtn.addEventListener('click', () => {
-                    const blob = new Blob([exportScenarioJson(sc)], { type: 'application/json' });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = `${sc.id || 'story'}.json`;
-                    a.click();
-                    setTimeout(() => URL.revokeObjectURL(url), 1000);
-                    toast('info', 'Файл .json скачан — им можно поделиться.');
+                    downloadScenarioJson(exportScenarioJson(sc), `${sc.id || 'story'}.json`);
                 });
                 acts.append(playBtn, editBtn, expBtn);
                 if (!sc.builtin) {
@@ -1665,6 +1808,7 @@ export async function openHub(opts = {}) {
             cancelStageRecording();
         }
         root.dataset.svzView = nextView;
+        placeCounterNotice();
     }
 
     function toggleSidebar(force) {
@@ -1684,6 +1828,7 @@ export async function openHub(opts = {}) {
         }
         const desktop = window.innerWidth >= DESKTOP_BP;
         if (!desktop && root.dataset.svzDesktop === 'true' && root.dataset.svzView === 'list') cancelStageRecording();
+        if (root.dataset.svzDesktop !== String(desktop)) placeCounterNotice();
         root.dataset.svzDesktop = String(desktop);
     }
 
@@ -1811,7 +1956,11 @@ export async function openHub(opts = {}) {
     window.visualViewport?.addEventListener('scroll', onResize);
 
     const unsubRecent = onRecentChanged(() => renderSidebarBody());
-    const unsubStory = onStoryChanged(() => { applyThemeAttrs(); renderSidebarBody(); });
+    const unsubStory = onStoryChanged((story, counterChanges) => {
+        applyThemeAttrs();
+        renderSidebarBody();
+        if (deathOverlay.hidden && story.avatar === hostAvatar && counterChanges?.length) showCounterChanges(counterChanges);
+    });
     const unsubBusy = onStoryBusyChanged(() => {
         if (closed) return;
         renderSidebarBody();
@@ -1823,6 +1972,7 @@ export async function openHub(opts = {}) {
     function close() {
         if (closed) return;
         closed = true;
+        clearTimeout(counterNoticeTimer);
         cancelStageRecording();
         unsubRecent();
         unsubStory();
@@ -1856,12 +2006,12 @@ export async function openHub(opts = {}) {
     };
 
     activeHub = api;
+    document.body.append(root);
     applyThemeAttrs(s0);
     setView(opts.initialView || 'list');
     onResize();
     renderSidebarBody();
     updateStageCloseVisibility();
-    document.body.append(root);
     document.documentElement.classList.add('svz-lock');
 
     playUiSound(s0.uiTheme, 'open', s0.uiSounds);
